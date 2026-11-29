@@ -46,6 +46,7 @@ def main() -> None:
     from app.agent.intent import Intent
     from app.api.main import app
     from app.infrastructure.clock import SystemClock
+    from app.scheduling.budget import BudgetLimits
     from app.worker.lease import LeaseManager
     from app.worker.read_executor import ReadJobExecutor
     from app.worker.runner import WorkerRunner
@@ -128,6 +129,12 @@ def main() -> None:
                     session_factory=session_factory,
                     clock=clock,
                     data_dir=application.state.settings.data_dir,
+                ),
+                budget=BudgetLimits(
+                    max_model_calls=settings.max_model_calls_per_job,
+                    max_tool_calls=settings.max_tool_calls_per_job,
+                    max_repair_rounds=settings.max_repair_rounds,
+                    task_timeout_seconds=settings.task_timeout_seconds,
                 ),
                 idle_sleep_seconds=0.1,
             )

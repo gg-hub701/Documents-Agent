@@ -30,6 +30,7 @@ class OpenAICompatConfig:
     timeout_seconds: float = 60.0
     max_attempts: int = 3
     backoff_seconds: float = 0.5
+    max_schema_replans: int = 1
 
     def __post_init__(self) -> None:
         parsed = urlsplit(self.base_url)
@@ -57,6 +58,8 @@ class OpenAICompatConfig:
             raise ModelConfigurationError("模型请求次数必须至少为一次")
         if self.backoff_seconds < 0:
             raise ModelConfigurationError("重试退避时间不能为负数")
+        if self.max_schema_replans < 0:
+            raise ModelConfigurationError("Schema 重规划次数不能为负数")
 
     @property
     def endpoint(self) -> str:
@@ -455,6 +458,7 @@ class OpenAICompatGateway:
     ) -> SchemaT:
         started_at = self._clock.monotonic()
         attempts = 0
+        schema_replans = 0
         prompt_tokens = 0
         completion_tokens = 0
         input_sha256 = _digest(input_value)
@@ -489,7 +493,23 @@ class OpenAICompatGateway:
                             response.body,
                             "completion_tokens",
                         )
-                        result = self._validate(response.body, schema)
+                        try:
+                            result = self._validate(response.body, schema)
+                        except ModelGatewayError as schema_exc:
+                            if (
+                                schema_exc.code
+                                is ModelErrorCode.MODEL_SCHEMA_INVALID
+                                and schema_replans
+                                < self._config.max_schema_replans
+                                and attempt < self._config.max_attempts
+                            ):
+                                schema_replans += 1
+                                await self._clock.sleep(
+                                    self._config.backoff_seconds
+                                    * (2 ** (attempt - 1)),
+                                )
+                                continue
+                            raise
                         self.usage.append(
                             ModelUsage(
                                 operation=operation,

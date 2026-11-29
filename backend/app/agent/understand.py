@@ -43,6 +43,7 @@ class UnderstandRequest:
     output_hints: tuple[dict[str, JsonValue], ...] = ()
     base_refs: tuple[dict[str, JsonValue], ...] = ()
     previous_goal: str | None = None
+    clarification_answers: tuple[dict[str, JsonValue], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +88,7 @@ class UnderstandService:
             limits=self._limits,
             base_refs=request.base_refs,
             previous_goal=request.previous_goal,
+            clarification_answers=request.clarification_answers,
         )
         try:
             intent = await self._gateway.understand(context.to_payload(), Intent)

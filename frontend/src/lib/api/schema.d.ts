@@ -143,6 +143,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{task_id}/clarifications/{clarification_id}/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Answer Clarification */
+        post: operations["answer_clarification_api_v1_tasks__task_id__clarifications__clarification_id__answer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{task_id}/clarifications/{clarification_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Clarification */
+        post: operations["cancel_clarification_api_v1_tasks__task_id__clarifications__clarification_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{task_id}/events": {
         parameters: {
             query?: never;
@@ -272,6 +306,11 @@ export interface components {
             /** Message */
             message: string;
         };
+        /** AnswerClarificationRequest */
+        AnswerClarificationRequest: {
+            /** Answer */
+            answer: string;
+        };
         /**
          * ArtifactKind
          * @enum {string}
@@ -352,6 +391,20 @@ export interface components {
             /** File */
             file: string;
         };
+        /** ClarificationOptionSummary */
+        ClarificationOptionSummary: {
+            /** Label */
+            label: string;
+            /** Rationale */
+            rationale: string;
+            /**
+             * Recommended
+             * @default false
+             */
+            recommended: boolean;
+            /** Value */
+            value: string;
+        };
         /** ClarificationRequiredEvent */
         ClarificationRequiredEvent: {
             data: components["schemas"]["ClarificationRequiredEventData"];
@@ -386,6 +439,25 @@ export interface components {
             clarification_id: string;
             /** Question */
             question: string;
+        };
+        /** ClarificationSummary */
+        ClarificationSummary: {
+            /** Answer */
+            answer?: string | null;
+            /**
+             * Clarification Id
+             * Format: uuid
+             */
+            clarification_id: string;
+            /** Options */
+            options?: components["schemas"]["ClarificationOptionSummary"][];
+            /** Question */
+            question: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "answered" | "cancelled";
         };
         /** ConversionCapabilities */
         ConversionCapabilities: {
@@ -541,7 +613,7 @@ export interface components {
          * ErrorCode
          * @enum {string}
          */
-        ErrorCode: "UNSUPPORTED_FILE_TYPE" | "FILE_TOO_LARGE" | "FILE_COUNT_EXCEEDED" | "ENCRYPTED_FILE" | "MACRO_FILE_REJECTED" | "MALFORMED_FILE" | "PAGE_LIMIT_EXCEEDED" | "ROW_LIMIT_EXCEEDED" | "TEXT_FILE_TOO_LARGE" | "TEXT_ENCODING_UNCERTAIN" | "INVALID_TEXT_ENCODING" | "CSV_DIALECT_UNCERTAIN" | "IMAGE_PIXEL_LIMIT_EXCEEDED" | "IMAGE_DIMENSION_LIMIT_EXCEEDED" | "IMAGE_DECODE_FAILED" | "UNSUPPORTED_CONVERSION" | "CONVERSION_VALIDATION_FAILED" | "JOB_LIMIT_EXCEEDED" | "JOB_DEPENDENCY_DEPTH_EXCEEDED" | "JOB_DEPENDENCY_CYCLE" | "JOB_INPUT_UNAVAILABLE" | "TEMPLATE_DIAGNOSTIC_BLOCKED" | "TEMPLATE_MAPPING_REQUIRED" | "GENERATION_SPEC_INVALID" | "QUEUE_FULL" | "MODEL_UNAVAILABLE" | "MODEL_OUTPUT_INVALID" | "TOOL_TIMEOUT" | "TOOL_FAILED" | "VALIDATION_FAILED" | "PATH_FORBIDDEN" | "TASK_NOT_READY" | "ARTIFACT_NOT_AVAILABLE" | "RESULT_GROUP_UNAVAILABLE" | "EVENT_CURSOR_INVALID" | "IDEMPOTENCY_CONFLICT" | "UPLOAD_NOT_FOUND" | "UPLOAD_ALREADY_CONSUMED" | "TASK_NOT_FOUND" | "CURSOR_INVALID";
+        ErrorCode: "UNSUPPORTED_FILE_TYPE" | "FILE_TOO_LARGE" | "FILE_COUNT_EXCEEDED" | "ENCRYPTED_FILE" | "MACRO_FILE_REJECTED" | "MALFORMED_FILE" | "PAGE_LIMIT_EXCEEDED" | "ROW_LIMIT_EXCEEDED" | "TEXT_FILE_TOO_LARGE" | "TEXT_ENCODING_UNCERTAIN" | "INVALID_TEXT_ENCODING" | "CSV_DIALECT_UNCERTAIN" | "IMAGE_PIXEL_LIMIT_EXCEEDED" | "IMAGE_DIMENSION_LIMIT_EXCEEDED" | "IMAGE_DECODE_FAILED" | "UNSUPPORTED_CONVERSION" | "CONVERSION_VALIDATION_FAILED" | "JOB_LIMIT_EXCEEDED" | "JOB_DEPENDENCY_DEPTH_EXCEEDED" | "JOB_DEPENDENCY_CYCLE" | "JOB_INPUT_UNAVAILABLE" | "TEMPLATE_DIAGNOSTIC_BLOCKED" | "TEMPLATE_MAPPING_REQUIRED" | "GENERATION_SPEC_INVALID" | "QUEUE_FULL" | "MODEL_UNAVAILABLE" | "MODEL_OUTPUT_INVALID" | "TOOL_TIMEOUT" | "TOOL_FAILED" | "VALIDATION_FAILED" | "BUDGET_MODEL_EXHAUSTED" | "BUDGET_TOOL_EXHAUSTED" | "TASK_TIMEOUT" | "REPAIR_LIMIT_EXCEEDED" | "PATH_FORBIDDEN" | "TASK_NOT_READY" | "ARTIFACT_NOT_AVAILABLE" | "RESULT_GROUP_UNAVAILABLE" | "EVENT_CURSOR_INVALID" | "IDEMPOTENCY_CONFLICT" | "UPLOAD_NOT_FOUND" | "UPLOAD_ALREADY_CONSUMED" | "TASK_NOT_FOUND" | "CURSOR_INVALID";
         /** ErrorResponse */
         ErrorResponse: {
             code: components["schemas"]["ErrorCode"];
@@ -1124,6 +1196,7 @@ export interface components {
             jobs?: components["schemas"]["JobSummary"][];
             /** Messages */
             messages?: components["schemas"]["MessageSummary"][];
+            pending_clarification?: components["schemas"]["ClarificationSummary"] | null;
             /** Recent Events */
             recent_events?: components["schemas"]["EventPreview"][];
             /** Result Groups */
@@ -1882,6 +1955,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    answer_clarification_api_v1_tasks__task_id__clarifications__clarification_id__answer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+                clarification_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnswerClarificationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_clarification_api_v1_tasks__task_id__clarifications__clarification_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+                clarification_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskDetail"];
                 };
             };
             /** @description Validation Error */

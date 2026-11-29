@@ -42,6 +42,7 @@ class AppSettings:
     model_request_timeout_seconds: int
     max_model_calls_per_job: int
     max_tool_calls_per_job: int
+    max_repair_rounds: int
     upload_staging_ttl_hours: int
     sse_heartbeat_seconds: int
 
@@ -102,6 +103,11 @@ class AppSettings:
                 source,
                 "DOC_AGENT_MAX_TOOL_CALLS_PER_JOB",
                 30,
+            ),
+            max_repair_rounds=_positive_int(
+                source,
+                "DOC_AGENT_MAX_REPAIR_ROUNDS",
+                2,
             ),
             upload_staging_ttl_hours=_positive_int(
                 source,

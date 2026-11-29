@@ -15,6 +15,22 @@
         "title": "ActivityPage",
         "type": "object"
       },
+      "AnswerClarificationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Answer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer"
+        ],
+        "title": "AnswerClarificationRequest",
+        "type": "object"
+      },
       "ArtifactKind": {
         "enum": [
           "working",
@@ -217,6 +233,35 @@
         "title": "Body_create_upload_api_v1_uploads_post",
         "type": "object"
       },
+      "ClarificationOptionSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "rationale": {
+            "title": "Rationale",
+            "type": "string"
+          },
+          "recommended": {
+            "default": false,
+            "title": "Recommended",
+            "type": "boolean"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "value",
+          "rationale"
+        ],
+        "title": "ClarificationOptionSummary",
+        "type": "object"
+      },
       "ClarificationRequiredEvent": {
         "additionalProperties": false,
         "properties": {
@@ -298,6 +343,54 @@
           "question"
         ],
         "title": "ClarificationRequiredEventData",
+        "type": "object"
+      },
+      "ClarificationSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answer"
+          },
+          "clarification_id": {
+            "format": "uuid",
+            "title": "Clarification Id",
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/ClarificationOptionSummary"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "answered",
+              "cancelled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "clarification_id",
+          "question",
+          "status"
+        ],
+        "title": "ClarificationSummary",
         "type": "object"
       },
       "ConversionCapabilities": {
@@ -745,6 +838,10 @@
           "TOOL_TIMEOUT",
           "TOOL_FAILED",
           "VALIDATION_FAILED",
+          "BUDGET_MODEL_EXHAUSTED",
+          "BUDGET_TOOL_EXHAUSTED",
+          "TASK_TIMEOUT",
+          "REPAIR_LIMIT_EXCEEDED",
           "PATH_FORBIDDEN",
           "TASK_NOT_READY",
           "ARTIFACT_NOT_AVAILABLE",
@@ -2521,6 +2618,16 @@
             "title": "Messages",
             "type": "array"
           },
+          "pending_clarification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClarificationSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "recent_events": {
             "items": {
               "$ref": "#/components/schemas/EventPreview"
@@ -4180,6 +4287,122 @@
         "summary": "Download Task Archive",
         "tags": [
           "delivery"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/clarifications/{clarification_id}/answer": {
+      "post": {
+        "operationId": "answer_clarification_api_v1_tasks__task_id__clarifications__clarification_id__answer_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "clarification_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Clarification Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerClarificationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Answer Clarification",
+        "tags": [
+          "tasks"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/clarifications/{clarification_id}/cancel": {
+      "post": {
+        "operationId": "cancel_clarification_api_v1_tasks__task_id__clarifications__clarification_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "clarification_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Clarification Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Clarification",
+        "tags": [
+          "tasks"
         ]
       }
     },

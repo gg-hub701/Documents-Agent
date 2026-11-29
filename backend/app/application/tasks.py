@@ -8,18 +8,24 @@ import shutil
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.schemas.common import CursorPage
-from app.api.schemas.events import TaskQueuedEventData
+from app.api.schemas.events import (
+    TaskFinishedEventData,
+    TaskQueuedEventData,
+    TurnFinishedEventData,
+)
 from app.api.schemas.tasks import (
     ArtifactKind,
     ArtifactState,
     ArtifactSummary,
+    ClarificationOptionSummary,
+    ClarificationSummary,
     CreateTaskRequest,
     CreateTurnRequest,
     EventPreview,
@@ -37,7 +43,12 @@ from app.application.events import append_event
 from app.infrastructure.db.models.artifact import Artifact, ResultGroup
 from app.infrastructure.db.models.event import ExecutionEvent
 from app.infrastructure.db.models.idempotency import IdempotencyKey
-from app.infrastructure.db.models.task import Message, Task, TaskTurn
+from app.infrastructure.db.models.task import (
+    Clarification,
+    Message,
+    Task,
+    TaskTurn,
+)
 from app.infrastructure.db.models.upload import Upload, UploadedFile
 from app.infrastructure.db.time import as_utc
 from app.infrastructure.paths import resolve_relative_path
@@ -342,6 +353,172 @@ class TaskService:
             raise
         return self.get(task_id)
 
+    def answer_clarification(
+        self,
+        task_id: UUID,
+        clarification_id: UUID,
+        answer: str,
+    ) -> TaskDetail:
+        """Record the user's answer and resume the same turn (Design 9.6).
+
+        The turn is re-planned from the stored answer: the previous partial
+        understanding is discarded, no new task or turn is created, and no file
+        has been modified while the turn was waiting.
+        """
+
+        task = self._session.get(Task, str(task_id))
+        if task is None:
+            raise TaskNotFoundError(str(task_id))
+        clarification = self._session.get(Clarification, str(clarification_id))
+        if clarification is None or clarification.task_id != str(task_id):
+            raise TaskNotFoundError(str(clarification_id))
+        if TaskStatus(task.status) is not TaskStatus.AWAITING_CLARIFICATION:
+            raise TaskNotReadyError("任务当前不在等待澄清状态")
+        if clarification.status != "pending":
+            raise TaskNotReadyError("该澄清已处理")
+        turn = self._session.get(TaskTurn, clarification.turn_id)
+        if turn is None or turn.task_id != str(task_id):
+            raise TaskNotFoundError(str(clarification_id))
+
+        trimmed = answer.strip()
+        if not trimmed:
+            raise TaskInputUnavailableError("澄清回答不能为空")
+
+        now = datetime.now(UTC)
+        clarification.answer = trimmed
+        clarification.status = "answered"
+        clarification.answered_at = now
+
+        constraints = dict(turn.constraints_json)
+        answers = list(constraints.get("clarification_answers") or [])
+        answers.append(
+            {
+                "clarification_id": str(clarification_id),
+                "question": clarification.question,
+                "answer": trimmed,
+                "answered_at": now.isoformat(),
+            },
+        )
+        constraints["clarification_answers"] = answers
+        # Drop the previous understanding so the orchestrator re-runs
+        # intake/understanding with the stored answer instead of reusing the
+        # unresolved intent that triggered the clarification.
+        constraints.pop("intent", None)
+        constraints.pop("file_roles", None)
+        constraints["assumptions"] = []
+        turn.constraints_json = constraints
+        turn.status = TurnStatus.QUEUED.value
+        turn.error_json = None
+        turn.finished_at = None
+
+        task.status = TaskStatus.QUEUED.value
+        task.lease_owner = None
+        task.lease_expires_at = None
+        task.finished_at = None
+        task.updated_at = now
+
+        self._session.add(
+            Message(
+                task_id=str(task_id),
+                turn_id=turn.id,
+                role=MessageRole.USER.value,
+                content=trimmed,
+                metadata_json={
+                    "kind": "clarification_answer",
+                    "clarification_id": str(clarification_id),
+                },
+                created_at=now,
+            ),
+        )
+        append_event(
+            self._session,
+            task_id=str(task_id),
+            turn_id=turn.id,
+            job_id=None,
+            event_type="task.queued",
+            severity="info",
+            message="已根据澄清回答继续规划",
+            data=TaskQueuedEventData(queue_position=0),
+            created_at=now,
+        )
+        self._session.commit()
+        return self.get(task_id)
+
+    def cancel_clarification(
+        self,
+        task_id: UUID,
+        clarification_id: UUID,
+    ) -> TaskDetail:
+        """Cancel the pending clarification; the turn ends without file changes."""
+
+        task = self._session.get(Task, str(task_id))
+        if task is None:
+            raise TaskNotFoundError(str(task_id))
+        clarification = self._session.get(Clarification, str(clarification_id))
+        if clarification is None or clarification.task_id != str(task_id):
+            raise TaskNotFoundError(str(clarification_id))
+        if TaskStatus(task.status) is not TaskStatus.AWAITING_CLARIFICATION:
+            raise TaskNotReadyError("任务当前不在等待澄清状态")
+        if clarification.status != "pending":
+            raise TaskNotReadyError("该澄清已处理")
+        turn = self._session.get(TaskTurn, clarification.turn_id)
+        if turn is None or turn.task_id != str(task_id):
+            raise TaskNotFoundError(str(clarification_id))
+
+        now = datetime.now(UTC)
+        clarification.status = "cancelled"
+        clarification.answer = None
+        clarification.answered_at = now
+        turn.status = TurnStatus.CANCELLED.value
+        turn.finished_at = now
+        turn.error_json = {
+            "code": "CLARIFICATION_CANCELLED",
+            "message": "用户取消了澄清，未产生文件修改",
+        }
+        task.status = TaskStatus.FAILED.value
+        task.lease_owner = None
+        task.lease_expires_at = None
+        task.finished_at = now
+        task.updated_at = now
+
+        self._session.add(
+            Message(
+                task_id=str(task_id),
+                turn_id=turn.id,
+                role=MessageRole.SYSTEM_NOTICE.value,
+                content="用户取消了澄清，任务结束，未修改任何文件。",
+                metadata_json={
+                    "kind": "clarification_cancelled",
+                    "clarification_id": str(clarification_id),
+                },
+                created_at=now,
+            ),
+        )
+        append_event(
+            self._session,
+            task_id=str(task_id),
+            turn_id=turn.id,
+            job_id=None,
+            event_type="turn.finished",
+            severity="info",
+            message="澄清已取消，当前轮次结束",
+            data=TurnFinishedEventData(turn_status=TurnStatus.CANCELLED),
+            created_at=now,
+        )
+        append_event(
+            self._session,
+            task_id=str(task_id),
+            turn_id=turn.id,
+            job_id=None,
+            event_type="task.finished",
+            severity="warning",
+            message="用户取消了澄清，任务未产生产物",
+            data=TaskFinishedEventData(task_status=TaskStatus.FAILED),
+            created_at=now,
+        )
+        self._session.commit()
+        return self.get(task_id)
+
     def get(self, task_id: UUID) -> TaskDetail:
         task = self._session.get(Task, str(task_id))
         if task is None:
@@ -377,6 +554,7 @@ class TaskService:
             .where(ResultGroup.task_id == str(task_id))
             .order_by(ResultGroup.created_at.asc(), ResultGroup.id.asc())
         ).all()
+        pending_clarification = self._pending_clarification(task)
         artifact_summaries = [
             ArtifactSummary(
                 artifact_id=UUID(artifact.id),
@@ -457,6 +635,7 @@ class TaskService:
                 )
                 for event in reversed(recent_events)
             ],
+            pending_clarification=pending_clarification,
             created_at=as_utc(task.created_at) or datetime.now(UTC),
             updated_at=as_utc(task.updated_at) or datetime.now(UTC),
             started_at=as_utc(task.started_at),
@@ -492,6 +671,41 @@ class TaskService:
             if artifact_id not in ordered
         )
         return ordered
+
+    def _pending_clarification(self, task: Task) -> ClarificationSummary | None:
+        if task.current_turn_id is None:
+            return None
+        row = self._session.scalars(
+            select(Clarification)
+            .where(
+                Clarification.turn_id == task.current_turn_id,
+                Clarification.status == "pending",
+            )
+            .order_by(Clarification.created_at.desc())
+        ).first()
+        if row is None:
+            return None
+        options: list[ClarificationOptionSummary] = []
+        for raw in row.suggested_answers_json:
+            if not isinstance(raw, dict):
+                continue
+            item = cast(dict[str, object], raw)
+            options.append(
+                ClarificationOptionSummary(
+                    label=str(item.get("label", "")),
+                    value=str(item.get("value", "")),
+                    rationale=str(item.get("rationale", "")),
+                    recommended=bool(item.get("recommended", False)),
+                ),
+            )
+        status = cast(Literal["pending", "answered", "cancelled"], row.status)
+        return ClarificationSummary(
+            clarification_id=UUID(row.id),
+            question=row.question,
+            options=options,
+            answer=row.answer,
+            status=status,
+        )
 
     def _move_upload_to_task(
         self,

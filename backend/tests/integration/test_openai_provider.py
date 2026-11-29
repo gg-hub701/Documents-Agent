@@ -121,6 +121,7 @@ def make_config(
     *,
     max_attempts: int = 1,
     backoff_seconds: float = 0.5,
+    max_schema_replans: int = 1,
     base_url: str = "https://model.example/v1/",
 ) -> OpenAICompatConfig:
     return OpenAICompatConfig(
@@ -131,6 +132,7 @@ def make_config(
         timeout_seconds=30.0,
         max_attempts=max_attempts,
         backoff_seconds=backoff_seconds,
+        max_schema_replans=max_schema_replans,
     )
 
 
@@ -139,10 +141,15 @@ def make_gateway(
     *,
     max_attempts: int = 1,
     backoff_seconds: float = 0.5,
+    max_schema_replans: int = 1,
 ) -> tuple[OpenAICompatGateway, FixedClock]:
     clock = FixedClock(now=datetime(2026, 11, 20, tzinfo=UTC))
     gateway = OpenAICompatGateway(
-        make_config(max_attempts=max_attempts, backoff_seconds=backoff_seconds),
+        make_config(
+            max_attempts=max_attempts,
+            backoff_seconds=backoff_seconds,
+            max_schema_replans=max_schema_replans,
+        ),
         transport=transport,
         clock=clock,
     )
@@ -295,6 +302,55 @@ async def test_provider_rejects_invalid_structured_output(
 
     assert exc_info.value.code is ModelErrorCode.MODEL_SCHEMA_INVALID
     assert any(detail.startswith(expected_detail) for detail in exc_info.value.details)
+
+
+@pytest.mark.asyncio
+async def test_provider_replans_once_after_schema_invalid_then_succeeds() -> None:
+    transport = StubTransport(
+        [
+            completion('["not-an-object"]'),
+            completion('{"kind":"read","target_format":"csv"}'),
+        ]
+    )
+    gateway, _ = make_gateway(transport, max_attempts=3, backoff_seconds=0.0)
+
+    result = await gateway.understand({"instruction": "读取"}, ReadIntent)
+
+    assert result.kind == "read"
+    assert len(transport.calls) == 2
+    assert gateway.usage[0].attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_provider_stops_after_one_schema_replan() -> None:
+    transport = StubTransport(
+        [
+            completion('["not-an-object"]'),
+            completion('["still-not-an-object"]'),
+        ]
+    )
+    gateway, _ = make_gateway(transport, max_attempts=3, backoff_seconds=0.0)
+
+    with pytest.raises(ModelGatewayError) as exc_info:
+        await gateway.understand({"instruction": "读取"}, ReadIntent)
+
+    assert exc_info.value.code is ModelErrorCode.MODEL_SCHEMA_INVALID
+    assert len(transport.calls) == 2
+    assert gateway.usage[0].attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_provider_schema_replan_can_be_disabled() -> None:
+    gateway, _ = make_gateway(
+        StubTransport([completion('["not-an-object"]')]),
+        max_schema_replans=0,
+    )
+
+    with pytest.raises(ModelGatewayError) as exc_info:
+        await gateway.understand({"instruction": "读取"}, ReadIntent)
+
+    assert exc_info.value.code is ModelErrorCode.MODEL_SCHEMA_INVALID
+    assert gateway.usage[0].attempts == 1
 
 
 @pytest.mark.asyncio

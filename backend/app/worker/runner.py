@@ -48,11 +48,18 @@ from app.scheduling.aggregation import (
     aggregate_task_status,
     aggregate_turn_status,
 )
+from app.scheduling.budget import (
+    BudgetLimits,
+    budget_exhausted,
+    repair_allowed,
+    task_timed_out,
+)
 from app.scheduling.capabilities import CapabilityDirectory
 from app.scheduling.errors import DomainError
 from app.scheduling.inputs import materialize_job_inputs, plan_job_row_ids
 from app.scheduling.plan import PlanLimits
 from app.scheduling.readiness import (
+    TERMINAL_JOB_STATUSES,
     ReadinessUpdate,
     read_turn_jobs,
     recompute_readiness,
@@ -119,6 +126,7 @@ class WorkerRunner:
         lease: LeaseManager,
         capabilities: CapabilityDirectory | None = None,
         limits: PlanLimits | None = None,
+        budget: BudgetLimits | None = None,
         executor: JobExecutor | None = None,
         idle_sleep_seconds: float = IDLE_SLEEP_SECONDS,
         heartbeat_interval_seconds: float | None = None,
@@ -129,6 +137,7 @@ class WorkerRunner:
         self._lease = lease
         self._capabilities = capabilities
         self._limits = limits
+        self._budget = budget or BudgetLimits()
         self._executor = executor
         self._idle_sleep_seconds = idle_sleep_seconds
         self._heartbeat_interval_seconds = (
@@ -284,10 +293,20 @@ class WorkerRunner:
             return (), False
         executed: list[str] = []
         while True:
+            if self._task_timed_out(claimed):
+                self._interrupt_unfinished_jobs(
+                    claimed,
+                    "TASK_TIMEOUT",
+                    "任务超过硬超时上限，停止新增工具或模型调用",
+                )
+                return tuple(executed), False
             ready = self._claim_ready_job(claimed.task_id, claimed.turn_id)
             if ready is None:
                 return tuple(executed), False
-            attempt_id, attempt_no = self._open_attempt(claimed, ready)
+            opened = self._open_attempt(claimed, ready)
+            if opened is None:
+                continue
+            attempt_id, attempt_no = opened
             try:
                 outcome = await self._await_with_heartbeat(
                     claimed.task_id,
@@ -358,6 +377,30 @@ class WorkerRunner:
                     )
                     session.commit()
                     continue
+                exhausted = budget_exhausted(job, self._budget)
+                if exhausted is not None:
+                    job.status = JobStatus.FAILED.value
+                    job.dependency_state = DependencyState.BLOCKED.value
+                    job.error_json = {
+                        "code": exhausted,
+                        "message": "Job 调用预算已耗尽，不再打开新尝试",
+                    }
+                    append_event(
+                        session,
+                        task_id=task_id,
+                        turn_id=turn_id,
+                        job_id=job.id,
+                        event_type="job.status",
+                        severity="error",
+                        message="Job 模型/工具调用预算已耗尽",
+                        data=JobStatusEventData(
+                            status=JobStatus.FAILED,
+                            dependency_state=DependencyState.BLOCKED,
+                        ),
+                        created_at=self._clock.now(),
+                    )
+                    session.commit()
+                    continue
                 session.commit()
                 return ReadyJob(
                     job_row_id=job.id,
@@ -378,8 +421,13 @@ class WorkerRunner:
         self,
         claimed: ClaimedTask,
         ready: ReadyJob,
-    ) -> tuple[str, int]:
-        """Open a fresh ``job_attempts`` row for this execution (Design 5.9.5)."""
+    ) -> tuple[str, int] | None:
+        """Open a fresh ``job_attempts`` row for this execution (Design 5.9.5).
+
+        Attempt ``no > 1`` is a repair round. The guard rejects a repair once
+        the configured maximum has been reached; the rejected Job stays failed
+        and no attempt row is opened.
+        """
 
         now = self._clock.now()
         with self._session_factory() as session:
@@ -389,6 +437,33 @@ class WorkerRunner:
                 ),
             )
             attempt_no = (persisted_max or 0) + 1
+            job = session.get(Job, ready.job_row_id)
+            if attempt_no > 1 and job is not None and not repair_allowed(
+                job.repair_count,
+                self._budget.max_repair_rounds,
+            ):
+                job.status = JobStatus.FAILED.value
+                job.dependency_state = DependencyState.BLOCKED.value
+                job.error_json = {
+                    "code": "REPAIR_LIMIT_EXCEEDED",
+                    "message": f"已超过 {self._budget.max_repair_rounds} 轮修复上限",
+                }
+                append_event(
+                    session,
+                    task_id=claimed.task_id,
+                    turn_id=ready.turn_id,
+                    job_id=job.id,
+                    event_type="job.status",
+                    severity="error",
+                    message="修复轮次已达上限，不再打开新尝试",
+                    data=JobStatusEventData(
+                        status=JobStatus.FAILED,
+                        dependency_state=DependencyState.BLOCKED,
+                    ),
+                    created_at=now,
+                )
+                session.commit()
+                return None
             attempt = JobAttempt(
                 job_id=ready.job_row_id,
                 attempt_no=attempt_no,
@@ -396,9 +471,10 @@ class WorkerRunner:
                 started_at=now,
             )
             session.add(attempt)
-            job = session.get(Job, ready.job_row_id)
             if job is not None:
                 job.attempt_count = attempt_no
+                if attempt_no > 1:
+                    job.repair_count = attempt_no - 1
             session.flush()
             attempt_id = attempt.id
             session.commit()
@@ -461,6 +537,59 @@ class WorkerRunner:
         return tuple(
             (row.input_kind, row.input_id, row.role, row.frozen_sha256) for row in rows
         )
+
+    def _task_timed_out(self, claimed: ClaimedTask) -> bool:
+        now = self._clock.now()
+        with self._session_factory() as session:
+            turn = (
+                session.get(TaskTurn, claimed.turn_id)
+                if claimed.turn_id is not None
+                else None
+            )
+            task = session.get(Task, claimed.task_id)
+            started_at = (
+                turn.started_at
+                if turn is not None and turn.started_at is not None
+                else None
+            )
+            if started_at is None and task is not None:
+                started_at = task.started_at
+            return task_timed_out(
+                started_at,
+                now,
+                self._budget.task_timeout_seconds,
+            )
+
+    def _interrupt_unfinished_jobs(
+        self,
+        claimed: ClaimedTask,
+        code: str,
+        message: str,
+    ) -> None:
+        if claimed.turn_id is None:
+            return
+        now = self._clock.now()
+        with self._session_factory() as session:
+            for job in read_turn_jobs(session, claimed.turn_id):
+                if job.status in TERMINAL_JOB_STATUSES:
+                    continue
+                job.status = JobStatus.INTERRUPTED.value
+                job.error_json = {"code": code, "message": message}
+                append_event(
+                    session,
+                    task_id=claimed.task_id,
+                    turn_id=job.turn_id,
+                    job_id=job.id,
+                    event_type="job.status",
+                    severity="error",
+                    message=message,
+                    data=JobStatusEventData(
+                        status=JobStatus.INTERRUPTED,
+                        dependency_state=DependencyState.BLOCKED,
+                    ),
+                    created_at=now,
+                )
+            session.commit()
 
     def _record_outcome(
         self,

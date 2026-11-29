@@ -139,6 +139,27 @@ class CreateTurnRequest(ContractModel):
     base_refs: list[BaseRef] = Field(default_factory=list[BaseRef])
 
 
+class ClarificationOptionSummary(ContractModel):
+    label: str
+    value: str
+    rationale: str
+    recommended: bool = False
+
+
+class ClarificationSummary(ContractModel):
+    clarification_id: UUID
+    question: str
+    options: list[ClarificationOptionSummary] = Field(
+        default_factory=list[ClarificationOptionSummary],
+    )
+    answer: str | None = None
+    status: Literal["pending", "answered", "cancelled"]
+
+
+class AnswerClarificationRequest(ContractModel):
+    answer: str = Field(min_length=1, max_length=8000)
+
+
 class ArtifactSummary(ContractModel):
     artifact_id: UUID
     job_id: UUID | None
@@ -227,6 +248,7 @@ class TaskDetail(ContractModel):
         default_factory=list[ResultGroupSummary]
     )
     recent_events: list[EventPreview] = Field(default_factory=list[EventPreview])
+    pending_clarification: ClarificationSummary | None = None
     created_at: AwareDatetime
     updated_at: AwareDatetime
     started_at: AwareDatetime | None = None
