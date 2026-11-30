@@ -1,0 +1,31 @@
+{
+  "title": "季度客户经营报告",
+  "target_format": "md",
+  "source_refs": ["fixture:samples/csv-minimal-v02.csv"],
+  "structure": {
+    "sections": [
+      {
+        "heading": "经营概览",
+        "level": 2,
+        "paragraphs": ["本季度收入 800 万元，环比增长 12%。"],
+        "bullets": ["新增客户 18 家", "客单价 8.7 万元"],
+        "table": {
+          "columns": ["区域", "客户数", "收入（万元）"],
+          "rows": [
+            ["华东", "42", "365"],
+            ["华南", "31", "271"]
+          ]
+        }
+      },
+      {
+        "heading": "风险提示",
+        "level": 2,
+        "required_facts": ["华南区两家客户回款逾期超过 30 天。"]
+      }
+    ]
+  },
+  "images": [],
+  "theme": {"name": "plain_business"},
+  "constraints": ["使用二级标题", "表格使用 Markdown 管道语法"],
+  "verification_assertions": ["首行是一级标题", "包含二级标题「风险提示」", "包含 Markdown 表格"]
+}
