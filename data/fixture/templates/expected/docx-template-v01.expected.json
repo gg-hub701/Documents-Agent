@@ -1,0 +1,29 @@
+{
+  "template": "docx-template-v01.docx",
+  "format": "docx",
+  "renderData": "template-data.json",
+  "note": "标量字段、表格单元格、可选块、重复块与页脚字段全部被替换；图片段落渲染为内嵌图片。",
+  "assertions": {
+    "paragraph_texts": [
+      "季度客户经营报告",
+      "客户：北京顺鑫　负责人：刘龙凤",
+      "★ 重点客户",
+      "",
+      "· 华东：12.4　· 华南：9.8　"
+    ],
+    "table_cells": [
+      [
+        "项目",
+        "金额"
+      ],
+      [
+        "合计",
+        "22.2"
+      ]
+    ],
+    "inline_images": 1,
+    "footer_texts": [
+      "汇报人：刘龙凤"
+    ]
+  }
+}
