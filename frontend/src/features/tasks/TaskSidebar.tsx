@@ -86,10 +86,11 @@ export function TaskSidebar({
   return (
     <>
       <Link className="shell-brand" to="/tasks">
-        <span className="shell-brand-mark">D</span>
-        <span>
-          DocAgent
-          <br />
+        <span className="shell-brand-mark" aria-hidden="true">
+          D
+        </span>
+        <span className="shell-brand-text">
+          <span className="shell-brand-title">DocAgent</span>
           <span className="shell-brand-sub">文档智能工作台</span>
         </span>
       </Link>

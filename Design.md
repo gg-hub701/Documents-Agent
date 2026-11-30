@@ -1463,23 +1463,28 @@ LOG_LEVEL
 
 ### 12.3 视觉令牌
 
+视觉语言为「纸间」：暖白纸面、近黑墨色、单一陶土强调色，层级靠字号与留白区分，而不是靠成片的卡片、描边和彩色标签。
+
 | Token | 值 | 用途 |
 |---|---|---|
-| `color.nav` | `#14233A` | 左栏导航背景 |
-| `color.primary` | `#2457D6` | 主按钮、选中、链接 |
-| `color.canvas` | `#F8FAFC` | 页面背景 |
-| `color.surface` | `#FFFFFF` | 对话和预览面板 |
-| `color.text` | `#1F2D42` | 主文本 |
-| `color.textMuted` | `#6D7C91` | 次要信息 |
-| `color.border` | `#DFE5ED` | 分隔线和输入边框 |
-| `color.success` | `#18704A` | 验证通过 |
-| `color.warning` | `#A35F12` | 警告和修复 |
-| `color.danger` | `#C23B3B` | 失败和删除 |
+| `color.nav` | `#FFFEFB` | 左栏导航背景（浅纸，不再是深色） |
+| `color.primary` | `#A2492A` | 主按钮、选中、链接（陶土） |
+| `color.canvas` | `#F5F2EA` | 页面与对话背景（暖纸） |
+| `color.surface` | `#FFFEFB` | 对话和预览面板 |
+| `color.surface2` | `#EFEADE` | 右栏、当前任务、用户气泡 |
+| `color.text` | `#1A1916` | 主文本（近黑墨色） |
+| `color.textMuted` | `#6F6A5E` | 次要信息 |
+| `color.border` | `#E4DFD3` | 分隔线和输入边框（1px 细线） |
+| `color.success` | `#3F6B4A` | 验证通过 |
+| `color.warning` | `#8A6420` | 警告和修复 |
+| `color.danger` | `#A8452F` | 失败和删除 |
 | `radius.sm` | `4px` | 标签和紧凑控件 |
 | `radius.md` | `8px` | 面板、卡片、弹层 |
 | `space.unit` | `4px` | 间距基准 |
 
-字体使用 `"Microsoft YaHei UI", "Segoe UI", sans-serif`。字号和行高保持稳定，不使用随视口缩放的字体，不使用负字距。
+字体：正文使用 `"Microsoft YaHei UI", "Segoe UI", sans-serif`，标题、品牌和文档预览标题使用衬线族 `"Songti SC", "Noto Serif SC", "Source Han Serif SC", "SimSun", serif`。字号和行高保持稳定，不使用随视口缩放的字体，不使用负字距。
+
+外观收敛集中在一层：`frontend/src/styles/paper.css` 在组件样式之后加载，只覆盖 Ant Design 的表层外观与功能区排版，不改动任何业务组件、数据结构和交互逻辑；`shell.css` 负责三栏骨架与响应式断点，`tasks.css` 只负责侧栏列表。
 
 ### 12.4 组件映射
 
