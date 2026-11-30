@@ -24,7 +24,15 @@ data/fixture/
 │   ├── verify-expected.ps1
 │   └── README-expected.md
 ├── cases/
+│   ├── generation-*-v01.json  # 从零生成的结构化规格（GenerationSpec）
+│   └── generation-cases.csv
+├── templates/
+│   ├── *-template-v01.*       # 带标记的 OOXML 模板
+│   ├── template-data.json
+│   ├── template-manifest.csv
+│   └── expected/              # 渲染后的客观断言
 ├── transform/
+│   └── transform-cases.csv    # 转换用例：源夹具 + 目标格式 + 断言
 └── docs/
     └── minimal-fixtures.md
 ```
@@ -36,7 +44,7 @@ data/fixture/
 3. `verify.ps1`：手工快速校验夹具字节。
 4. `expected/`：每个夹具的预期状态、解析特征和格式定位器；risk 失败位置也在 `locators.json` 中固定。
 5. `backend/tests/test_fixture_manifest.py` 和 `test_fixture_locators.py`：CI 中校验哈希、版本、正常/风险覆盖、快照和真实解析定位器。
-6. `cases/`、`transform/`：后续评测集、转换样例目录。
+6. `cases/`：从零生成的结构化规格与清单；`transform/`：真实转换用例与断言；`templates/`：带标记的 OOXML 模板与渲染预期。三者由 `backend/tests/test_fixture_workflow.py` 校验。
 
 ## 校验命令
 
@@ -49,6 +57,7 @@ powershell -NoProfile -File .\data\fixture\expected\verify-expected.ps1
 
 # CI 同款测试
 uv run pytest backend/tests/test_fixture_manifest.py
+uv run pytest backend/tests/test_fixture_workflow.py
 ```
 
 ## 协作规则
