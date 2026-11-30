@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "imageFields": ["logo"],
+  "description": "模板渲染数据：字段名与模板标记一致；图片用 samples/ 内的固定 PNG，路径相对 workspace 根。",
+  "fixtures": [
+    {
+      "template": "templates/docx-template-v01.docx",
+      "sources": {
+        "doc": {
+          "title": "季度客户经营报告",
+          "customer": "北京顺鑫",
+          "owner": "刘龙凤",
+          "featured": true,
+          "logo": "samples/png-minimal-v01.png",
+          "items": [
+            {"name": "华东", "amount": "12.4"},
+            {"name": "华南", "amount": "9.8"}
+          ],
+          "total": "22.2"
+        }
+      },
+      "mapping": [
+        ["title", "doc", "title"],
+        ["customer", "doc", "customer"],
+        ["owner", "doc", "owner"],
+        ["featured", "doc", "featured"],
+        ["items", "doc", "items"],
+        ["logo", "doc", "logo"],
+        ["total", "doc", "total"]
+      ]
+    },
+    {
+      "template": "templates/xlsx-template-v01.xlsx",
+      "sources": {
+        "report": {
+          "customer": "北京顺鑫",
+          "rows": [
+            {"name": "华东", "amount": 12.4},
+            {"name": "华南", "amount": 9.8},
+            {"name": "华北", "amount": 6.1}
+          ],
+          "total": 28.3,
+          "logo": "samples/png-minimal-v01.png"
+        }
+      },
+      "mapping": [
+        ["customer", "report", "customer"],
+        ["rows", "report", "rows"],
+        ["name", "report", "rows"],
+        ["amount", "report", "rows"],
+        ["total", "report", "total"],
+        ["logo", "report", "logo"]
+      ]
+    },
+    {
+      "template": "templates/pptx-template-v01.pptx",
+      "sources": {
+        "deck": {
+          "title": "季度客户经营报告",
+          "owner": "刘龙凤",
+          "customer": "北京顺鑫",
+          "featured": false,
+          "items": [
+            {"name": "华东", "amount": "12.4"},
+            {"name": "华南", "amount": "9.8"}
+          ],
+          "logo": "samples/png-minimal-v01.png"
+        }
+      },
+      "mapping": [
+        ["title", "deck", "title"],
+        ["owner", "deck", "owner"],
+        ["customer", "deck", "customer"],
+        ["featured", "deck", "featured"],
+        ["items", "deck", "items"],
+        ["name", "deck", "items"],
+        ["amount", "deck", "items"],
+        ["logo", "deck", "logo"]
+      ]
+    }
+  ]
+}
