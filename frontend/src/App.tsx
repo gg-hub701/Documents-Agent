@@ -5,7 +5,6 @@ import {
   ConfigProvider,
   Segmented,
   Skeleton,
-  Tag,
 } from 'antd';
 import {
   ReloadOutlined,
@@ -50,10 +49,12 @@ import {
 } from './lib/sse/taskEvents';
 import { useTaskEvents } from './lib/sse/useTaskEvents';
 
+// 纸面视觉层最后加载：覆盖 Ant Design 默认外观，不改变业务结构。
+import './styles/paper.css';
+
 const VIEW_OPTIONS: { label: string; value: WorkspaceView }[] = [
   { label: '对话', value: 'conversation' },
   { label: '执行时间线', value: 'timeline' },
-  { label: '结果与验证', value: 'results' },
 ];
 
 const VIEW_CONTENT: Record<
@@ -122,19 +123,16 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
               </span>
             ) : null}
             {taskId ? (
-              <Tag
-                color={
-                  eventConnection === 'live'
-                    ? 'green'
-                    : eventConnection === 'reconnecting'
-                      ? 'orange'
-                      : 'default'
-                }
+              <span
+                className={`event-dot event-dot--${eventConnection}`}
+                title={EVENT_CONNECTION_LABELS[eventConnection]}
               >
-                {EVENT_CONNECTION_LABELS[eventConnection]}
-              </Tag>
+                <span className="event-dot__mark" aria-hidden="true" />
+                <span className="sr-only">
+                  {EVENT_CONNECTION_LABELS[eventConnection]}
+                </span>
+              </span>
             ) : null}
-            <Tag color="blue">本地工作台</Tag>
             <Segmented
               className="workspace-switcher"
               options={VIEW_OPTIONS}
@@ -171,7 +169,22 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
               />
             ) : null}
             {!taskId && activeView === 'conversation' ? (
-              <FileDock onItemsChange={uploadItemsChanged} />
+              <div className="center-welcome">
+                <p className="center-welcome__statement">
+                  先放文件，
+                  <br />
+                  再说清目标。
+                </p>
+                <p className="center-welcome__lead">
+                  Word、Excel、PPT、PDF 或图片，拖进来即可；随后用左侧的「新建任务」说明你要的结果。
+                </p>
+                <div className="center-welcome__dock">
+                  <FileDock onItemsChange={uploadItemsChanged} />
+                </div>
+                <p className="center-welcome__foot">
+                  原件只读 · 改动另存为新副本 · 验证通过后交付
+                </p>
+              </div>
             ) : null}
 
             {taskId && activeView === 'conversation' ? (
@@ -213,14 +226,6 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
               )
             ) : null}
 
-            {activeView === 'results' ? (
-              <div className="panel-placeholder">
-                <div>
-                  <strong>{content.emptyTitle}</strong>
-                  <span>{content.emptyDescription}</span>
-                </div>
-              </div>
-            ) : null}
           </div>
         </>
       }

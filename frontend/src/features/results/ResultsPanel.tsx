@@ -1,3 +1,4 @@
+import { ReloadOutlined } from '@ant-design/icons';
 import { Button, Empty, Segmented, Spin, Tag } from 'antd';
 import { useMemo } from 'react';
 import type { ReactNode } from 'react';
@@ -170,19 +171,28 @@ export function ResultsPanelView({
 
   const header = (
     <div className="panel-header results-header">
-      <h2 className="panel-title">结果与验证</h2>
-      <Segmented<PreviewView>
-        size="small"
-        value={view}
-        onChange={onViewChange}
-        options={[
-          { label: '结果', value: 'result' },
-          { label: '原稿', value: 'original' },
-        ]}
-      />
-      <Button size="small" loading={fetching} onClick={onRefresh}>
-        刷新
-      </Button>
+      <h2 className="panel-title sr-only">结果与验证</h2>
+      {taskId !== null ? (
+        <>
+          <Segmented<PreviewView>
+            size="small"
+            value={view}
+            onChange={onViewChange}
+            options={[
+              { label: '结果', value: 'result' },
+              { label: '原稿', value: 'original' },
+            ]}
+          />
+          <Button
+            size="small"
+            type="text"
+            icon={<ReloadOutlined />}
+            aria-label="刷新结果"
+            loading={fetching}
+            onClick={onRefresh}
+          />
+        </>
+      ) : null}
     </div>
   );
 
