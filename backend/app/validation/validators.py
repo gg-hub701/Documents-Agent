@@ -26,6 +26,16 @@ from app.validation.models import (
 
 _DANGEROUS_FORMULA_PREFIXES = ("=", "+", "-", "@")
 _MARKDOWN_HEADING = re.compile(r"(?m)^#{1,6}\s+\S")
+_FENCED_BLOCK = re.compile(r"(?ms)^```[^\n]*\r?\n.*?^```[ \t]*\r?$")
+_RAW_HTML_TAGS = re.compile(
+    r"(?i)<\s*/?\s*(script|iframe|object|embed|form|link|meta|style|base)\b",
+)
+_EVENT_HANDLER = re.compile(r"(?i)\son[a-z]{3,}\s*=\s*[\"']")
+_DANGEROUS_SCHEME = re.compile(r"(?i)\b(javascript|vbscript|data):")
+_EXTERNAL_IMAGE = re.compile(r"(?i)!\[[^\]]*\]\(\s*(?:https?:)?//")
+_RELATIONSHIP_ELEMENT = re.compile(r"<Relationship\b[^>]*>")
+_TARGET_ATTRIBUTE = re.compile(r'Target="([^"]*)"')
+_MACRO_PARTS = ("vbaproject.bin",)
 
 
 class FileReopenValidator:
@@ -505,6 +515,158 @@ class TemplateMarkerValidator:
         )
 
 
+class MarkdownSafetyValidator:
+    name = "markdown_safety"
+
+    def supports(self, file_format: SupportedFormat) -> bool:
+        return file_format is SupportedFormat.MD
+
+    def validate(self, context: ValidationContext) -> tuple[ValidationCheck, ...]:
+        try:
+            text = decode_text(_path(context).read_bytes()).text
+        except (OSError, TextDecodingError):
+            return ()
+        body = _FENCED_BLOCK.sub("", text)
+        findings: list[dict[str, object]] = []
+        for kind, pattern in (
+            ("raw_html", _RAW_HTML_TAGS),
+            ("event_handler", _EVENT_HANDLER),
+            ("dangerous_scheme", _DANGEROUS_SCHEME),
+        ):
+            for match in pattern.finditer(body):
+                findings.append(
+                    {
+                        "kind": kind,
+                        "line": body.count("\n", 0, match.start()) + 1,
+                        "snippet": body[match.start() : match.end()][:80],
+                    },
+                )
+        external_images = [
+            {
+                "line": body.count("\n", 0, match.start()) + 1,
+                "snippet": body[match.start() : match.end()][:80],
+            }
+            for match in _EXTERNAL_IMAGE.finditer(body)
+        ]
+        checks: list[ValidationCheck] = []
+        if findings:
+            first_line = findings[0]["line"]
+            checks.append(
+                _check(
+                    validator=self.name,
+                    code="MARKDOWN_UNSAFE_CONTENT",
+                    status="failed",
+                    summary="Markdown contains raw HTML, event handlers, or script schemes",
+                    evidence={"findings": tuple(findings)},
+                    locator=f"line:{first_line}",
+                    suggested_action=(
+                        "Remove raw HTML, event handlers, and script schemes; "
+                        "keep Markdown within the supported whitelist."
+                    ),
+                ),
+            )
+        else:
+            checks.append(
+                _check(
+                    validator=self.name,
+                    code="MARKDOWN_SAFE",
+                    status="passed",
+                    summary="Markdown contains no raw HTML, event handlers, or script schemes",
+                    evidence={"finding_count": 0},
+                ),
+            )
+        if external_images:
+            checks.append(
+                _check(
+                    validator=self.name,
+                    code="MARKDOWN_EXTERNAL_RESOURCE",
+                    status="warning",
+                    summary="Markdown references external images",
+                    evidence={"images": tuple(external_images)},
+                    locator=f"line:{external_images[0]['line']}",
+                    suggested_action=(
+                        "Replace external image references with workspace artifacts "
+                        "before previewing."
+                    ),
+                ),
+            )
+        return tuple(checks)
+
+
+class PackageSafetyValidator:
+    name = "package_safety"
+
+    def supports(self, file_format: SupportedFormat) -> bool:
+        return file_format in {
+            SupportedFormat.DOCX,
+            SupportedFormat.XLSX,
+            SupportedFormat.PPTX,
+        }
+
+    def validate(self, context: ValidationContext) -> tuple[ValidationCheck, ...]:
+        path = _path(context)
+        try:
+            with zipfile.ZipFile(path) as archive:
+                names = archive.namelist()
+                external: list[dict[str, object]] = []
+                for name in names:
+                    if not name.endswith(".rels"):
+                        continue
+                    part = archive.read(name).decode("utf-8", errors="ignore")
+                    for element in _RELATIONSHIP_ELEMENT.findall(part):
+                        if 'TargetMode="External"' not in element:
+                            continue
+                        target = _TARGET_ATTRIBUTE.search(element)
+                        external.append(
+                            {
+                                "part": name,
+                                "target": target.group(1) if target else "",
+                            },
+                        )
+        except (OSError, zipfile.BadZipFile):
+            return ()
+        macros = [name for name in names if name.lower().endswith(_MACRO_PARTS)]
+        checks: list[ValidationCheck] = []
+        if macros:
+            checks.append(
+                _check(
+                    validator=self.name,
+                    code="PACKAGE_MACRO_PRESENT",
+                    status="failed",
+                    summary="output package contains macro parts",
+                    evidence={"parts": tuple(macros)},
+                    locator=f"part:{macros[0]}",
+                    suggested_action="Regenerate the package without macros.",
+                ),
+            )
+        else:
+            checks.append(
+                _check(
+                    validator=self.name,
+                    code="PACKAGE_NO_MACRO",
+                    status="passed",
+                    summary="output package contains no macro parts",
+                    evidence={"part_count": len(names)},
+                ),
+            )
+        if external:
+            checks.append(
+                _check(
+                    validator=self.name,
+                    code="PACKAGE_EXTERNAL_RELATION",
+                    status="warning",
+                    summary="output package contains external relationships",
+                    evidence={"relations": tuple(external)},
+                    locator=f"part:{external[0]['part']}",
+                    suggested_action=(
+                        "Replace external relationships with local package resources "
+                        "before publication."
+                    ),
+                ),
+            )
+        return tuple(checks)
+
+
 def register_default_validators() -> tuple[Validator, ...]:
     return (
         FileReopenValidator(),
@@ -515,6 +677,8 @@ def register_default_validators() -> tuple[Validator, ...]:
         PptxValidator(),
         ImageValidator(),
         TemplateMarkerValidator(),
+        MarkdownSafetyValidator(),
+        PackageSafetyValidator(),
     )
 
 
