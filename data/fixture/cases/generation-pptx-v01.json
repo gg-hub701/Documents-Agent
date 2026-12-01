@@ -1,0 +1,34 @@
+{
+  "title": "季度客户经营汇报",
+  "target_format": "pptx",
+  "source_refs": ["fixture:samples/csv-minimal-v02.csv"],
+  "structure": {
+    "sections": [],
+    "slides": [
+      {
+        "title": "经营概览",
+        "paragraphs": ["本季度收入 800 万元，环比增长 12%。"],
+        "bullets": ["新增客户 18 家", "客单价 8.7 万元"],
+        "table": {
+          "columns": ["区域", "客户数", "收入（万元）"],
+          "rows": [
+            ["华东", "42", "365"],
+            ["华南", "31", "271"]
+          ]
+        }
+      },
+      {
+        "title": "重点客户",
+        "bullets": ["北京顺鑫：续约两年", "上海恒达：新增两个模块"]
+      },
+      {
+        "title": "下一步",
+        "paragraphs": ["10 月完成合同评审，11 月启动交付。"]
+      }
+    ]
+  },
+  "images": [],
+  "theme": {"name": "plain_business"},
+  "constraints": ["每页不超过 5 行要点", "标题不超过 20 字"],
+  "verification_assertions": ["演示文稿包含三页幻灯片", "第一页有一张两行数据表"]
+}

@@ -1,0 +1,8 @@
+case_id,spec_file,target_format,buildable,section_count,table_count,slide_count,notes
+docx,generation-docx-v01.json,docx,true,2,1,0,直接生成 Word：章节、要点和三线表
+xlsx,generation-xlsx-v01.json,xlsx,true,1,2,0,两个结构表分别落到两个 Sheet
+pptx,generation-pptx-v01.json,pptx,true,0,0,3,slides 驱动三页，首页带表
+md,generation-md-v01.json,md,true,2,1,0,Markdown 标题层级与管道表
+txt,generation-txt-v01.json,txt,true,1,1,0,纯文本，表用空格对齐
+csv,generation-csv-v01.json,csv,true,1,1,0,首张表落 CSV，其余忽略
+pdf,generation-pdf-v01.json,pdf,false,1,1,0,PDF 不可直接生成，必须拆成生成加转换

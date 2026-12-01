@@ -21,6 +21,9 @@ data/fixture/
 │   ├── build-expected.ps1
 │   ├── verify-expected.ps1
 │   └── README-expected.md
+├── cases/                    # 从零生成的结构化规格（GenerationSpec）
+├── templates/                # 带标记的 OOXML 模板与渲染预期
+├── transform/                # 真实转换用例与断言
 ├── hash-manifest.csv         # 固定哈希清单（SHA-256）
 ├── verify.ps1                # 手工校验脚本
 └── docs/
@@ -30,7 +33,9 @@ data/fixture/
 目录约定：
 
 - `samples/badcases/`：每类格式的损坏、乱码等风险夹具
-- `transform/`：转换样例
+- `templates/`：模板夹具，清单为 `template-manifest.csv`，渲染预期在 `expected/`
+- `transform/`：转换夹具，清单为 `transform-cases.csv`，不重复存二进制
+- `cases/`：生成夹具，规格为 `generation-*-v01.json`，清单为 `generation-cases.csv`
 
 ## 2. 命名规范（强制）
 
@@ -120,5 +125,19 @@ CI 会执行 Python 夹具测试，并使用真实文档 reader 校验定位器�
 2. 在 `hash-manifest.csv` 追加一行，`sha256_hash` 用 `Get-FileHash -Algorithm SHA256` 实算，不要手填。
 3. 在 `expected/locators.json` 增加格式定位器；risk 增加失败位置和 `expected_outcome`。
 4. 跑 `build-expected.ps1` 生成该夹具的预期基准。
-5. 跑 `verify.ps1`、`verify-expected.ps1`、`test_fixture_manifest.py` 和 `test_fixture_locators.py`，确认均通过。
+5. 跑 `verify.ps1`、`verify-expected.ps1`、`test_fixture_manifest.py`、`test_fixture_locators.py` 和 `test_fixture_workflow.py`，确认均通过。
 6. 提交 Git，并在群里通知三组：新增了什么夹具、测什么。
+
+## 8. 转换 / 模板 / 生成夹具的增量规则
+
+| 目录 | 清单 | CI 校验 |
+| --- | --- | --- |
+| `templates/` | `template-manifest.csv` | 哈希、标记数量、无外链，渲染结果与 `expected/*.json` 逐字段一致 |
+| `transform/` | `transform-cases.csv` | 格式组合必须已在 `default_conversion_registry()` 注册，`expected_fidelity` 与注册表一致，离线用例真实执行 |
+| `cases/` | `generation-cases.csv` | 规格通过 `parse_generation_spec`，可直接生成的格式真实构建，PDF 必须抛 `GenerationBuildError` |
+
+增量约束：
+
+1. `transform/` 不新增二进制，只用 `samples/` 里已有的样本组合，避免体积重复。
+2. `templates/` 新增模板必须同时补 `template-data.json` 条目与 `expected/*.expected.json`，否则渲染测试无法断言。
+3. `cases/` 的数量列（章节/表/页）必须与 JSON 内结构一致，测试会逐项核对。

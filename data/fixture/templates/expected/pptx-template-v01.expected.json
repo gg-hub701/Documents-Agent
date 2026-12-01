@@ -1,0 +1,26 @@
+{
+  "template": "pptx-template-v01.pptx",
+  "format": "pptx",
+  "renderData": "template-data.json",
+  "note": "两页幻灯片；featured=False 时可选块被移除，重复项拼接在同一文本框，图片落位第二页。",
+  "assertions": {
+    "slide_count": 2,
+    "slides": [
+      {
+        "texts": [
+          "季度客户经营报告",
+          "团队：刘龙凤　客户：北京顺鑫",
+          ""
+        ],
+        "pictures": 0
+      },
+      {
+        "texts": [
+          "· 华东（12.4）· 华南（9.8）",
+          ""
+        ],
+        "pictures": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,24 @@
+case_id,source_fixture,source_format,target_format,expected_fidelity,verification,expected_assertions,notes
+docx-to-txt,samples/docx-minimal-v02.docx,docx,txt,lossy,offline,output_suffix=.txt; min_text_length=2000; must_open=true,真实 Word 抽正文
+docx-to-md,samples/docx-minimal-v02.docx,docx,md,lossy,offline,output_suffix=.md; min_text_length=2000,真实 Word 抽 Markdown
+pptx-to-txt,samples/pptx-minimal-v02.pptx,pptx,txt,lossy,offline,output_suffix=.txt; min_text_length=50,真实 PPT 抽文字
+pptx-to-md,samples/pptx-minimal-v02.pptx,pptx,md,lossy,offline,output_suffix=.md; min_text_length=50,真实 PPT 抽 Markdown
+txt-to-docx,samples/txt-minimal-v02.txt,txt,docx,lossy,offline,output_suffix=.docx; min_output_bytes=20000; min_paragraphs=1,纯文本封装成 Word
+txt-to-md,samples/txt-minimal-v02.txt,txt,md,lossless,offline,output_suffix=.md; min_text_length=2000,纯文本转 Markdown
+md-to-docx,samples/md-minimal-v01.md,md,docx,lossy,offline,output_suffix=.docx; min_paragraphs=3,Markdown 转 Word
+md-to-pdf,samples/md-minimal-v01.md,md,pdf,visual,offline,output_suffix=.pdf; min_pages=1,Markdown 排版成 PDF
+csv-to-xlsx,samples/csv-minimal-v02.csv,csv,xlsx,lossy,offline,output_suffix=.xlsx; min_rows=1; must_open=true,真实 CSV 转工作簿
+csv-to-docx,samples/csv-minimal-v01.csv,csv,docx,lossy,offline,output_suffix=.docx; min_output_bytes=20000,小表转 Word 表格
+csv-to-pdf,samples/csv-minimal-v01.csv,csv,pdf,visual,offline,output_suffix=.pdf; min_pages=1,小表转 PDF
+xlsx-to-csv,samples/xlsx-minimal-v02.xlsx,xlsx,csv,lossy,offline,output_suffix=.csv; min_rows=1,真实工作簿转 CSV
+pdf-to-txt,samples/pdf-minimal-v02.pdf,pdf,txt,lossy,offline,output_suffix=.txt; min_text_length=2000; must_open=true,真实 PDF 抽正文
+pdf-to-md,samples/pdf-minimal-v02.pdf,pdf,md,lossy,offline,output_suffix=.md; min_text_length=2000,真实 PDF 抽 Markdown
+pdf-to-csv,samples/pdf-minimal-v02.pdf,pdf,csv,lossy,offline,output_suffix=.csv; min_rows=1,PDF 表格落在 CSV
+pdf-to-png,samples/pdf-minimal-v02.pdf,pdf,png,visual,offline,output_suffix=.png; min_outputs=1; image_min_width=200,PDF 首页渲成图片
+png-to-docx,samples/png-minimal-v02.png,png,docx,visual,offline,output_suffix=.docx; inline_images=1,图片套进 Word
+png-to-pdf,samples/png-minimal-v02.png,png,pdf,visual,offline,output_suffix=.pdf; min_pages=1,图片套进 PDF
+docx-to-pdf,samples/docx-minimal-v02.docx,docx,pdf,visual,office_gate,output_suffix=.pdf; min_pages=1,需 Office COM 门禁，CI 只做注册表校验
+xlsx-to-pdf,samples/xlsx-minimal-v02.xlsx,xlsx,pdf,visual,office_gate,output_suffix=.pdf; min_pages=1,需 Office COM 门禁，CI 只做注册表校验
+pptx-to-pdf,samples/pptx-minimal-v02.pptx,pptx,pdf,visual,office_gate,output_suffix=.pdf; min_pages=1,需 Office COM 门禁，CI 只做注册表校验
+docx-broken-to-txt,samples/badcases/docx-broken-v01.docx,docx,txt,lossy,offline,error=DOCX_READ_FAILED,风险夹具：损坏 OOXML 必须拒绝
+pdf-broken-to-png,samples/badcases/pdf-broken-v01.pdf,pdf,png,visual,offline,error=FileDataError,风险夹具：损坏 PDF 必须拒绝
