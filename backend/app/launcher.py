@@ -28,6 +28,8 @@ HealthOutcome = Literal["healthy", "timeout", "shutdown", "child-exit"]
 
 
 class _LauncherProcess(Protocol):
+    pid: int | None
+
     def poll(self) -> int | None: ...
 
     def send_signal(self, signal_number: int) -> None: ...
@@ -538,8 +540,8 @@ def _terminate_owned_process_tree(
     *,
     timeout_seconds: float,
 ) -> None:
-    pid = getattr(process, "pid", None)
-    if sys.platform == "win32" and isinstance(pid, int):
+    pid = process.pid
+    if isinstance(pid, int) and sys.platform == "win32":
         bounded_timeout = max(0.0, timeout_seconds)
         command_timeout = bounded_timeout / 2
         try:
