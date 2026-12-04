@@ -163,9 +163,13 @@ def test_windows_timeout_cleanup_terminates_the_full_process_tree(
     calls: list[list[str]] = []
     call_options: list[dict[str, object]] = []
 
-    def record(command: list[str], **kwargs: object) -> None:
+    def record(
+        command: list[str],
+        **kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
         calls.append(command)
         call_options.append(kwargs)
+        return subprocess.CompletedProcess(command, 0)
 
     class Process:
         pid = 4321
@@ -179,6 +183,37 @@ def test_windows_timeout_cleanup_terminates_the_full_process_tree(
 
     assert calls == [["taskkill", "/PID", "4321", "/T", "/F"]]
     assert call_options[0]["timeout"] == gate_module.OFFICE_CLEANUP_TIMEOUT_SECONDS
+
+
+def test_windows_timeout_cleanup_rejects_nonzero_taskkill_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kills: list[str] = []
+
+    def failed_taskkill(
+        command: list[str],
+        **_kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            command,
+            5,
+            stdout="",
+            stderr="Access is denied.",
+        )
+
+    class Process:
+        pid = 4321
+
+        def kill(self) -> None:
+            kills.append("killed")
+
+    monkeypatch.setattr(gate_module.sys, "platform", "win32")
+    monkeypatch.setattr(gate_module.subprocess, "run", failed_taskkill)
+
+    with pytest.raises(gate_module.OfficeCleanupError, match="exit code 5"):
+        gate_module._terminate_process_tree(Process())  # type: ignore[arg-type]
+
+    assert kills == ["killed"]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell process test")
@@ -237,6 +272,19 @@ def test_office_process_snapshot_only_tracks_automation_instances(
     assert "-Embedding" in script
     assert "EXCEL.EXE" in script
     assert call_options[0]["timeout"] == gate_module.OFFICE_CLEANUP_TIMEOUT_SECONDS
+
+
+def test_office_process_discovery_requires_powershell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_powershell(_name: str) -> None:
+        return None
+
+    monkeypatch.setattr(gate_module.sys, "platform", "win32")
+    monkeypatch.setattr(gate_module.shutil, "which", no_powershell)
+
+    with pytest.raises(gate_module.OfficeCleanupError, match="PowerShell"):
+        gate_module._office_process_ids("word")
 
 
 def test_office_taskkill_cleanup_is_bounded_and_reports_timeout(

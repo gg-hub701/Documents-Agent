@@ -171,8 +171,9 @@ def _sha256(path: Path) -> str:
 def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
     if sys.platform == "win32":
         failure: OSError | subprocess.TimeoutExpired | None = None
+        result: subprocess.CompletedProcess[bytes] | None = None
         try:
-            subprocess.run(
+            result = subprocess.run(
                 [
                     "taskkill",
                     "/PID",
@@ -193,6 +194,12 @@ def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
                 f"process tree termination failed for PID {process.pid}: "
                 f"{failure}",
             ) from failure
+        if result is None or result.returncode != 0:
+            returncode = "unknown" if result is None else str(result.returncode)
+            raise OfficeCleanupError(
+                f"process tree termination failed for PID {process.pid} "
+                f"with exit code {returncode}",
+            )
         return
     with contextlib.suppress(OSError):
         process.kill()
@@ -210,7 +217,9 @@ def _office_process_ids(application: OfficeApplication) -> set[int]:
         return set()
     executable = shutil.which("powershell.exe") or shutil.which("powershell")
     if executable is None:
-        return set()
+        raise OfficeCleanupError(
+            f"{application}: PowerShell is required for Office cleanup",
+        )
     script = (
         "$target = '"
         + _OFFICE_IMAGES[application]
