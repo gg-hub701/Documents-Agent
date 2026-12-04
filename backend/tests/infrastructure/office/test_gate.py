@@ -270,6 +270,9 @@ def test_managed_timeout_terminates_only_new_office_pid_outside_tree(
     def record_blanket_sweep(_application: str) -> None:
         events.append("blanket-office-sweep")
 
+    def fail_tree_termination(_process: object) -> None:
+        raise gate_module.OfficeCleanupError("synthetic tree termination failure")
+
     monkeypatch.setenv("DOC_AGENT_LAUNCHER_MANAGED", "1")
     monkeypatch.setattr(gate_module.shutil, "which", fake_which)
     monkeypatch.setattr(gate_module.subprocess, "run", fake_run)
@@ -283,12 +286,17 @@ def test_managed_timeout_terminates_only_new_office_pid_outside_tree(
         "_terminate_office_automation_processes",
         record_blanket_sweep,
     )
+    monkeypatch.setattr(
+        gate_module,
+        "_terminate_process_tree",
+        fail_tree_termination,
+    )
 
     source = tmp_path / "source.docx"
     source.write_bytes(b"source")
     runner = gate_module.PowerShellComRunner()
 
-    with pytest.raises(OfficeComTimeoutError):
+    with pytest.raises(OfficeComTimeoutError) as exc_info:
         runner.run(
             "word",
             source,
@@ -300,10 +308,99 @@ def test_managed_timeout_terminates_only_new_office_pid_outside_tree(
     assert len(snapshot_scripts) == 2
     assert "WPS.EXE" in snapshot_scripts[0]
     assert "EXCEL.EXE" in snapshot_scripts[0]
-    assert ["taskkill", "/PID", "4322", "/T", "/F"] in taskkill_calls
-    assert ["taskkill", "/PID", "200", "/T", "/F"] in taskkill_calls
-    assert ["taskkill", "/PID", "100", "/T", "/F"] not in taskkill_calls
+    assert taskkill_calls == [["taskkill", "/PID", "200", "/T", "/F"]]
+    assert "synthetic tree termination failure" in str(exc_info.value)
     assert "blanket-office-sweep" not in events
+
+
+def test_managed_success_exit_reconciles_new_office_pid(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshot_scripts: list[str] = []
+    taskkill_calls: list[list[str]] = []
+    snapshots = iter(("100|50\n", "100|50\n200|1264\n"))
+
+    class Process:
+        pid = 4323
+        returncode = 0
+
+        def communicate(self, timeout: float) -> tuple[str, str]:
+            del timeout
+            return "", ""
+
+        def kill(self) -> None:
+            pass
+
+    process = Process()
+
+    def fake_which(_name: str) -> str:
+        return "pwsh.exe"
+
+    def fake_run(
+        command: list[str],
+        **_kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        if command[0] == "taskkill":
+            taskkill_calls.append(command)
+            return subprocess.CompletedProcess(command, 0)
+        snapshot_scripts.append(command[-1])
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout=next(snapshots),
+            stderr="",
+        )
+
+    def fake_popen(
+        *_args: object,
+        **_kwargs: object,
+    ) -> Process:
+        return process
+
+    monkeypatch.setenv("DOC_AGENT_LAUNCHER_MANAGED", "1")
+    monkeypatch.setattr(gate_module.shutil, "which", fake_which)
+    monkeypatch.setattr(gate_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(gate_module.subprocess, "Popen", fake_popen)
+
+    source = tmp_path / "source.docx"
+    source.write_bytes(b"source")
+    runner = gate_module.PowerShellComRunner()
+
+    runner.run(
+        "word",
+        source,
+        tmp_path / "output.pdf",
+        "pdf",
+        1,
+    )
+
+    assert len(snapshot_scripts) == 2
+    assert taskkill_calls == [["taskkill", "/PID", "200", "/T", "/F"]]
+    assert ["taskkill", "/PID", "100", "/T", "/F"] not in taskkill_calls
+
+
+def test_office_reconciliation_preserves_preexisting_automation_pid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    taskkill_calls: list[list[str]] = []
+
+    def snapshot() -> dict[int, int | None]:
+        return {100: 50, 200: 1264}
+
+    def fake_run(
+        command: list[str],
+        **_kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        taskkill_calls.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(gate_module, "_automation_process_snapshot", snapshot)
+    monkeypatch.setattr(gate_module.subprocess, "run", fake_run)
+
+    gate_module._terminate_new_automation_processes({100: 50})
+
+    assert taskkill_calls == [["taskkill", "/PID", "200", "/T", "/F"]]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell process test")

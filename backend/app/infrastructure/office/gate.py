@@ -485,34 +485,76 @@ class PowerShellComRunner:
             errors="replace",
             creationflags=creation_flags,
         )
+        stdout = ""
+        stderr = ""
+        timeout_error: subprocess.TimeoutExpired | None = None
+        cleanup_failures: list[str] = []
         try:
-            stdout, stderr = process.communicate(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired as exc:
-            _terminate_process_tree(process)
-            if ownership_baseline is not None:
-                _terminate_new_automation_processes(ownership_baseline)
-            else:
-                _terminate_office_automation_processes(application)
             try:
-                process.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                with contextlib.suppress(OSError):
-                    process.kill()
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    process.communicate(timeout=1)
+                stdout, stderr = process.communicate(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired as exc:
+                timeout_error = exc
+                try:
+                    _terminate_process_tree(process)
+                except Exception as cleanup_exc:  # noqa: BLE001 - keep primary error
+                    cleanup_failures.append(
+                        f"PowerShell process tree: {cleanup_exc}",
+                    )
+                try:
+                    process.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    with contextlib.suppress(OSError):
+                        process.kill()
+                    try:
+                        process.communicate(timeout=1)
+                    except subprocess.TimeoutExpired as cleanup_exc:
+                        cleanup_failures.append(
+                            f"PowerShell process: {cleanup_exc}",
+                        )
+                except Exception as cleanup_exc:  # noqa: BLE001 - keep primary error
+                    cleanup_failures.append(
+                        f"PowerShell process: {cleanup_exc}",
+                    )
+        finally:
+            if ownership_baseline is not None:
+                try:
+                    _terminate_new_automation_processes(ownership_baseline)
+                except Exception as cleanup_exc:  # noqa: BLE001 - aggregate cleanup
+                    cleanup_failures.append(
+                        f"Office process reconciliation: {cleanup_exc}",
+                    )
+            elif timeout_error is not None:
+                try:
+                    _terminate_office_automation_processes(application)
+                except Exception as cleanup_exc:  # noqa: BLE001 - aggregate cleanup
+                    cleanup_failures.append(
+                        f"Office automation cleanup: {cleanup_exc}",
+                    )
+
+        cleanup_context = (
+            " Cleanup failures: " + "; ".join(cleanup_failures)
+            if cleanup_failures
+            else ""
+        )
+        if timeout_error is not None:
             raise OfficeComTimeoutError(
                 "OFFICE_TIMEOUT",
-                f"Office {application} operation exceeded {timeout_seconds} seconds",
-            ) from exc
+                f"Office {application} operation exceeded "
+                f"{timeout_seconds} seconds.{cleanup_context}",
+            ) from timeout_error
         if process.returncode != 0:
-            if ownership_baseline is not None:
-                _terminate_new_automation_processes(ownership_baseline)
             del stdout
             detail = (stderr or "")[-_MAX_CAPTURE_CHARS:].strip()
             raise OfficeComError(
                 "OFFICE_COM_FAILED",
                 f"Office {application} operation failed"
-                + (f": {detail}" if detail else ""),
+                + (f": {detail}" if detail else "")
+                + cleanup_context,
+            )
+        if cleanup_failures:
+            raise OfficeCleanupError(
+                "Managed Office cleanup failed after a successful operation: "
+                + "; ".join(cleanup_failures),
             )
 
 
