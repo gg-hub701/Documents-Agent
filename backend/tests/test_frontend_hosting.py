@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+import pytest
 from alembic import command
 from alembic.config import Config
 from app.api.main import create_app
@@ -67,15 +68,67 @@ def test_serves_hashed_assets_with_immutable_cache(tmp_path: Path) -> None:
 
     assert response.status_code == 200
     assert response.text == "console.log('app')"
-    assert "immutable" in response.headers["Cache-Control"]
+    assert response.headers["Cache-Control"] == (
+        "public, max-age=31536000, immutable"
+    )
 
 
-def test_unknown_api_is_404_not_index_html(tmp_path: Path) -> None:
+def test_api_root_is_404_not_index_html(tmp_path: Path) -> None:
+    with TestClient(hosted_app(tmp_path), base_url="http://127.0.0.1:8000") as client:
+        response = client.get("/api")
+
+    assert response.status_code == 404
+    assert "<div id=\"root\">" not in response.text
+
+
+def test_path_with_api_prefix_but_not_api_namespace_is_spa(tmp_path: Path) -> None:
+    with TestClient(hosted_app(tmp_path), base_url="http://127.0.0.1:8000") as client:
+        response = client.get("/apiary")
+
+    assert response.status_code == 200
+    assert '<div id="root">' in response.text
+
+
+def test_unknown_api_get_is_404_not_index_html(tmp_path: Path) -> None:
     with TestClient(hosted_app(tmp_path), base_url="http://127.0.0.1:8000") as client:
         response = client.get("/api/v1/missing")
 
     assert response.status_code == 404
     assert "<div id=\"root\">" not in response.text
+
+
+def test_unknown_api_post_is_404_not_index_html(tmp_path: Path) -> None:
+    with TestClient(hosted_app(tmp_path), base_url="http://127.0.0.1:8000") as client:
+        response = client.post("/api/v1/missing")
+
+    assert response.status_code == 404
+    assert "<div id=\"root\">" not in response.text
+
+
+@pytest.mark.parametrize("path", ["/%00", "/foo%00bar"])
+def test_malformed_paths_are_404(tmp_path: Path, path: str) -> None:
+    app = hosted_app(tmp_path)
+
+    with TestClient(
+        app,
+        base_url="http://127.0.0.1:8000",
+        raise_server_exceptions=False,
+    ) as client:
+        response = client.get(path)
+
+    assert response.status_code == 404
+
+
+def test_serves_direct_non_html_file_from_dist(tmp_path: Path) -> None:
+    app = hosted_app(tmp_path)
+    direct_file = tmp_path / "frontend" / "dist" / "robots.txt"
+    direct_file.write_text("User-agent: *", encoding="utf-8")
+
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        response = client.get("/robots.txt")
+
+    assert response.status_code == 200
+    assert response.text == "User-agent: *"
 
 
 def test_missing_asset_is_404(tmp_path: Path) -> None:
@@ -101,6 +154,18 @@ def test_asset_path_traversal_does_not_leave_dist_root(tmp_path: Path) -> None:
 
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
         response = client.get("/assets/%2e%2e/outside.js")
+
+    assert response.status_code == 404
+    assert "secret" not in response.text
+
+
+def test_catch_all_path_traversal_does_not_leave_dist_root(tmp_path: Path) -> None:
+    app = hosted_app(tmp_path)
+    outside = tmp_path / "frontend" / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        response = client.get("/%2e%2e/outside.txt")
 
     assert response.status_code == 404
     assert "secret" not in response.text
