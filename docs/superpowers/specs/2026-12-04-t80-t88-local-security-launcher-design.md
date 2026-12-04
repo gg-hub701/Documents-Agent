@@ -354,7 +354,7 @@ Windows 启动器真实 smoke test 作为独立 Windows 任务执行，不纳入
 - [x] 契约生成检查无漂移。
 - [x] Playwright 在启用安全层时通过。
 - [x] `docs/task-tracking.md` 将 T80、T88 更新为待评审。
-- [ ] PR 通过 GitHub Actions 后请求评审。
+- [x] PR #51 通过 GitHub Actions 后请求评审。
 
 ## 9. 风险与边界
 
