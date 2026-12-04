@@ -331,17 +331,17 @@ Windows 启动器真实 smoke test 作为独立 Windows 任务执行，不纳入
 
 ## 8. 完成标准
 
-- [ ] `uv run ruff check .` 通过。
-- [ ] `uv run pyright backend app scripts` 零错误。
+- [x] `uv run ruff check .` 通过。
+- [x] `uv run pyright backend app scripts` 零错误。
 - [ ] `uv run pytest backend/tests` 全绿。
-- [ ] `uv run alembic check` 无差异。
-- [ ] `pnpm --dir frontend lint` 通过。
-- [ ] `pnpm --dir frontend typecheck` 通过。
-- [ ] `pnpm --dir frontend test` 通过。
-- [ ] `pnpm --dir frontend build` 通过。
-- [ ] 契约生成检查无漂移。
-- [ ] Playwright 在启用安全层时通过。
-- [ ] `docs/task-tracking.md` 将 T80、T88 更新为待评审。
+- [x] `uv run alembic check` 无差异。
+- [x] `pnpm --dir frontend lint` 通过。
+- [x] `pnpm --dir frontend typecheck` 通过。
+- [x] `pnpm --dir frontend test` 通过。
+- [x] `pnpm --dir frontend build` 通过。
+- [x] 契约生成检查无漂移。
+- [x] Playwright 在启用安全层时通过。
+- [x] `docs/task-tracking.md` 将 T80、T88 更新为待评审。
 - [ ] PR 通过 GitHub Actions 后请求评审。
 
 ## 9. 风险与边界

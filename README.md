@@ -61,10 +61,10 @@ docs/                    设计规格与实施记录
 |---|---:|---|
 | `DOC_AGENT_DATA_DIR` | `./data` | 本地数据根目录 |
 | `DOC_AGENT_DB_PATH` | `app.db` | 数据库相对路径，必须位于数据根目录内 |
-| `DOC_AGENT_API_HOST` | `127.0.0.1` | API 监听地址 |
+| `DOC_AGENT_API_HOST` | `127.0.0.1` | API 监听地址；只允许 `127.0.0.1`、`localhost` 或 `::1` |
 | `DOC_AGENT_API_PORT` | `8000` | API 监听端口 |
 | `DOC_AGENT_FRONTEND_DIST` | `frontend/dist` | 前端构建产物的相对路径 |
-| `DOC_AGENT_ALLOWED_ORIGINS` | `http://127.0.0.1:5173` | 允许发起状态变更请求的前端 Origin |
+| `DOC_AGENT_ALLOWED_ORIGINS` | 空 | 允许发起状态变更请求的完整 Origin 列表，以逗号分隔；`.env.example` 为 Vite 开发配置 `http://127.0.0.1:5173` |
 | `LOG_LEVEL` | `INFO` | `DEBUG`、`INFO`、`WARNING`、`ERROR` 或 `CRITICAL` |
 | `MODEL_BASE_URL` | 空 | OpenAI 兼容接口地址，例如 `https://example.com/v1`；外部地址必须使用 HTTPS，明文 HTTP 仅允许本机回环地址 |
 | `MODEL_API_KEY` | 空 | 模型密钥，只从环境变量读取，不写入源码或日志 |
@@ -95,6 +95,32 @@ uv run alembic upgrade head
 ```
 
 应用启动时会校验数据库迁移版本。数据库未迁移或版本落后时 API 会拒绝启动，不会自动修改数据库。
+
+## Windows 单入口运行
+
+首次运行时，在仓库根目录完成依赖安装和前端构建：
+
+```powershell
+uv sync
+pnpm --dir frontend install
+pnpm --dir frontend build
+.\start.cmd
+```
+
+`start.cmd` 会先执行数据库迁移，再按 Worker -> API 的顺序启动两个独立子进程。Launcher 轮询 `http://127.0.0.1:8000/health`，只有健康检查成功后才打开浏览器；页面和 API 均由 FastAPI 使用 `frontend/dist` 同源提供。Office 不可用时只打印警告，不阻止应用启动。
+
+健康检查失败、迁移失败、任一子进程提前退出或缺少 `frontend/dist/index.html` 时，Launcher 不会打开浏览器，并返回非零退出码；`start.cmd` 会保留错误窗口。按 `Ctrl+C` 退出时，Launcher 先停止 Worker，再停止 API，最后清理超时的 Office 自动化进程。
+
+### 本地安全边界
+
+- 服务只接受 Host 为 `127.0.0.1`、`localhost` 或 `[::1]` 且端口与 `DOC_AGENT_API_PORT` 一致的请求。非回环 Host 或伪装域名返回 403 `LOCAL_ACCESS_FORBIDDEN`。
+- 页面安全 GET 响应会下发进程级 `doc_agent_session` Cookie。`POST`、`PUT`、`PATCH` 和 `DELETE` 请求必须带同源或白名单内 `Origin`、有效 Cookie，以及精确的 `X-Doc-Agent-Request: 1` 请求头。
+- API 不启用宽泛 CORS。使用 Vite 开发服务器时，必须将 `DOC_AGENT_ALLOWED_ORIGINS` 配置为实际的完整 Origin，例如 `.env.example` 中的 `http://127.0.0.1:5173`。
+- 所有响应包含 CSP、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer` 等安全响应头。
+
+### 模型配置与故障
+
+模型配置完整时 Worker 使用 OpenAI 兼容网关。缺少 `MODEL_BASE_URL`、`MODEL_API_KEY`、`MODEL_TEXT_NAME` 或配置无效时，Worker 仍会启动以便诊断，但依赖模型的任务会以稳定错误码 `MODEL_UNAVAILABLE` 失败，不会生成伪造结果或静默假装成功。补齐环境变量后重新启动应用即可。
 
 ## 本地开发
 
