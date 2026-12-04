@@ -105,6 +105,23 @@ def test_unknown_api_post_is_404_not_index_html(tmp_path: Path) -> None:
     assert "<div id=\"root\">" not in response.text
 
 
+@pytest.mark.parametrize("path", ["/api", "/api/v1/missing"])
+def test_unknown_api_arbitrary_method_is_404(tmp_path: Path, path: str) -> None:
+    with TestClient(hosted_app(tmp_path), base_url="http://127.0.0.1:8000") as client:
+        response = client.request("PROPFIND", path)
+
+    assert response.status_code == 404
+    assert "<div id=\"root\">" not in response.text
+
+
+def test_known_api_unsupported_method_remains_405(tmp_path: Path) -> None:
+    with TestClient(hosted_app(tmp_path), base_url="http://127.0.0.1:8000") as client:
+        response = client.put("/api/v1/tasks")
+
+    assert response.status_code == 405
+    assert "<div id=\"root\">" not in response.text
+
+
 @pytest.mark.parametrize("path", ["/%00", "/foo%00bar"])
 def test_malformed_paths_are_404(tmp_path: Path, path: str) -> None:
     app = hosted_app(tmp_path)
