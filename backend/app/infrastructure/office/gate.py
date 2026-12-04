@@ -23,6 +23,7 @@ OfficeOperation = Literal["pdf", "recalculate", "fields"]
 _COM_SEMAPHORE = threading.BoundedSemaphore(1)
 _MAX_CAPTURE_CHARS = 4096
 OFFICE_CLEANUP_TIMEOUT_SECONDS = 5.0
+LAUNCHER_MANAGED_ENV = "DOC_AGENT_LAUNCHER_MANAGED"
 
 
 class OfficeComError(DocumentToolError):
@@ -364,7 +365,8 @@ class PowerShellComRunner:
             stdout, stderr = process.communicate(timeout=timeout_seconds)
         except subprocess.TimeoutExpired as exc:
             _terminate_process_tree(process)
-            _terminate_office_automation_processes(application)
+            if os.environ.get(LAUNCHER_MANAGED_ENV) != "1":
+                _terminate_office_automation_processes(application)
             try:
                 process.communicate(timeout=5)
             except subprocess.TimeoutExpired:

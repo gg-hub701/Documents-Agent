@@ -91,7 +91,8 @@ def create_app(
     application = FastAPI(
         title="文档处理办公 Agent API",
         version="0.1.0",
-        docs_url="/docs",
+        docs_url="/docs" if not enable_local_security else None,
+        redoc_url="/redoc" if not enable_local_security else None,
         openapi_url="/api/v1/openapi.json",
         lifespan=lifespan,
     )

@@ -115,6 +115,8 @@ SECURITY_HEADERS
 - `localhost` 和 `localhost:<api_port>`
 - `[::1]` 和 `[::1]:<api_port>`
 
+省略端口时按 HTTP 默认端口 `80` 规范化，因此裸回环 Host 只在 `DOC_AGENT_API_PORT=80` 时有效。
+
 拒绝：
 
 - 空 Host。
@@ -177,6 +179,8 @@ Cross-Origin-Opener-Policy: same-origin
 
 API 和 HTML 响应使用 `Cache-Control: no-store`。带内容哈希的静态资源允许长期缓存。安全中间件不得覆盖下载响应的 `Content-Disposition`、ETag 或媒体类型。
 
+所有非资源响应，包括 403、404 和未处理异常产生的 500，都必须经过安全最终处理并带 `X-Request-ID`、CSP 和其他安全头。只有成功的 `/assets/*` 响应保留不可变缓存头。
+
 ### 4.7 错误码
 
 新增 `LOCAL_ACCESS_FORBIDDEN`。错误响应继续使用现有 `ErrorResponse`，状态码为 403，`details` 为空或只包含稳定分类值，不包含请求凭据。
@@ -234,9 +238,10 @@ Worker 不托管 HTTP，不修改安全设置，不共享 API 进程内存状态
 - API 提前退出：显示 API 退出码，停止 Worker，退出非零。
 - 用户 Ctrl+C：先向 Worker 发送优雅停止信号，等待超时后强制终止。
 - Worker 停止后向 API 发送优雅停止信号，等待超时后强制终止。
-- 最后调用 Office 自动化进程清理函数。
+- Worker 和 API 的强制终止使用各自 PID 的进程树终止，覆盖其拥有的 Office/PowerShell 后代。
+- Launcher 管理的路径不得按 Word、Excel、PowerPoint 可执行文件名扫描并终止其他自动化会话。
 
-所有等待都有硬超时，不允许退出过程无限挂起。
+Worker 和 API 的顺序清理共用同一个硬截止时间，不允许退出过程无限挂起。
 
 ### 5.5 健康检查失败
 
@@ -251,7 +256,7 @@ Worker 不托管 HTTP，不修改安全设置，不共享 API 进程内存状态
 
 ### 5.6 FastAPI 托管前端
 
-FastAPI 在注册全部 `/api/v1`、`/health`、`/docs` 和 OpenAPI 路由后挂载前端：
+FastAPI 在注册全部 `/api/v1`、`/health` 和 OpenAPI 路由后挂载前端。安全启用时不注册 `/docs` 和 `/redoc`，只保留 `/api/v1/openapi.json`：
 
 - `/assets/*` 从 `frontend/dist/assets` 提供带哈希静态文件。
 - `/`、`/tasks/*`、`/privacy` 返回 `frontend/dist/index.html`。
@@ -279,6 +284,7 @@ FastAPI 在注册全部 `/api/v1`、`/health`、`/docs` 和 OpenAPI 路由后挂
 | 请求头校验 | 缺失或错误 `X-Doc-Agent-Request` 返回 403 |
 | 合法状态变更 | 正确 Cookie、Origin 和请求头可以完成上传/建任务请求 |
 | 安全响应头 | API、错误、下载和 HTML 都带 CSP、nosniff、DENY |
+| 异常最终处理 | 未处理 500 仍带结构化错误、请求 ID、CSP 和安全头 |
 | 无宽泛 CORS | 响应不含 `Access-Control-Allow-Origin: *` |
 | UUID 路径 | 下载和预览不接收文件名或路径参数 |
 
@@ -298,7 +304,9 @@ FastAPI 在注册全部 `/api/v1`、`/health`、`/docs` 和 OpenAPI 路由后挂
 | Worker 提前退出 | 不打开浏览器，停止 API，返回非零 |
 | API 提前退出 | 停止 Worker，返回非零 |
 | 健康超时 | 显示可诊断错误并清理全部子进程 |
-| 正常退出 | 先停 Worker 后停 API，再清理 Office |
+| 正常退出 | 先停 Worker 后停 API，并在统一截止时间内处理拥有的进程树 |
+| 强制退出 | 对 Worker/API 使用 `/T` 进程树终止，不扫描无关 Office 进程 |
+| 前端引用 | `index.html` 的每个同源脚本、样式和 module preload 都存在 |
 | 缺失前端构建 | 启动前失败并给出 `pnpm --dir frontend build` 提示 |
 | 静态首页 | `/` 返回 index |
 | SPA 深层路由 | `/tasks/{id}`、`/privacy` 返回 index |
@@ -349,5 +357,6 @@ Windows 启动器真实 smoke test 作为独立 Windows 任务执行，不纳入
 - Windows 的 Cookie 和回环 Host 行为以 Chromium/Edge 为主；不使用 Secure Cookie 是本地 HTTP 的明确取舍。
 - `localhost` 可能解析到 IPv4 或 IPv6，安全层同时接受 `127.0.0.1`、`localhost` 和 `::1`。
 - 如果用户通过其他端口访问前端，必须把该 Origin 加入显式白名单，避免任意本机网页借用 Cookie。
-- 启动器清理 Office 自动化进程只针对现有自动化识别规则，不终止用户手动打开的普通 Office 文档进程。
+- Launcher 只终止由 Worker/API 进程树拥有的 Office/PowerShell 后代，不按可执行文件名扫描无关自动化进程。
 - 静态前端构建缺失被视为交付配置错误；开发模式继续使用 Vite，不依赖 FastAPI 静态托管。
+- 交互式 `cmd.exe` 宿主在 Ctrl+C 后可能显示 `Terminate batch job (Y/N)?`；Launcher 的 Worker/API 清理已经完成，批处理宿主的提示作为 Windows UX 残余限制记录。

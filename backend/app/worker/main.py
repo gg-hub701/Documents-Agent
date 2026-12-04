@@ -7,12 +7,13 @@ import signal
 import sys
 from types import FrameType
 
-from app.infrastructure.office.gate import cleanup_office_automation_processes
+from app.infrastructure.office.gate import (
+    LAUNCHER_MANAGED_ENV,
+    cleanup_office_automation_processes,
+)
 from app.settings import AppSettings
 from app.worker.runner import WorkerRunner
 from app.worker.runtime import build_worker_runner
-
-LAUNCHER_MANAGED_ENV = "DOC_AGENT_LAUNCHER_MANAGED"
 
 
 def _stop_signals() -> tuple[int, ...]:

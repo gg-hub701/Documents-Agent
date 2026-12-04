@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import importlib
 import json
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -14,12 +16,66 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_VERIFY = ROOT / "data" / "fixture" / "verify.ps1"
 EXPECTED_VERIFY = ROOT / "data" / "fixture" / "expected" / "verify-expected.ps1"
 EXPECTED_BUILD = ROOT / "data" / "fixture" / "expected" / "build-expected.ps1"
-POWERSHELL = shutil.which("powershell") or shutil.which("pwsh")
+POWERSHELL = (
+    shutil.which("pwsh")
+    or shutil.which("powershell")
+    or shutil.which("powershell.exe")
+)
 
 pytestmark = pytest.mark.skipif(
     POWERSHELL is None,
     reason="PowerShell is required for fixture script integration tests",
 )
+
+
+def test_fixture_scripts_prefer_pwsh_when_available(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    def fake_which(name: str) -> str | None:
+        calls.append(name)
+        if name == "pwsh":
+            return r"C:\Tools\pwsh.exe"
+        if name in {"powershell", "powershell.exe"}:
+            return r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+        return None
+
+    module = sys.modules[__name__]
+    monkeypatch.setattr(shutil, "which", fake_which)
+    try:
+        reloaded = importlib.reload(module)
+        selected = reloaded.POWERSHELL
+    finally:
+        monkeypatch.undo()
+        importlib.reload(module)
+
+    assert selected == r"C:\Tools\pwsh.exe"
+    assert calls[0] == "pwsh"
+
+
+def test_fixture_scripts_fall_back_to_windows_powershell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    windows_powershell = (
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+    )
+
+    def fake_which(name: str) -> str | None:
+        if name == "powershell":
+            return windows_powershell
+        return None
+
+    module = sys.modules[__name__]
+    monkeypatch.setattr(shutil, "which", fake_which)
+    try:
+        reloaded = importlib.reload(module)
+        selected = reloaded.POWERSHELL
+    finally:
+        monkeypatch.undo()
+        importlib.reload(module)
+
+    assert selected == windows_powershell
 
 
 def _run_powershell(script: Path, *args: str) -> subprocess.CompletedProcess[str]:

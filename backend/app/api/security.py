@@ -40,9 +40,10 @@ class LocalSecurityPolicy:
             port = parsed.port
         except ValueError:
             return False
+        effective_port = 80 if port is None else port
         return (
             parsed.hostname in LOOPBACK_HOSTS
-            and port == self.api_port
+            and effective_port == self.api_port
             and parsed.username is None
             and parsed.password is None
             and not parsed.path
@@ -106,7 +107,11 @@ class LocalSecurityMiddleware(BaseHTTPMiddleware):
         issue_cookie: bool,
     ) -> Response:
         apply_security_headers(response)
-        if request.url.path == "/health" or request.url.path.startswith("/api/"):
+        immutable_asset = (
+            response.status_code < 400
+            and request.url.path.startswith("/assets/")
+        )
+        if not immutable_asset:
             response.headers["Cache-Control"] = "no-store"
         if (
             issue_cookie
@@ -155,7 +160,20 @@ class LocalSecurityMiddleware(BaseHTTPMiddleware):
                 response,
                 issue_cookie=False,
             )
-        response = await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception:  # noqa: BLE001 - unhandled errors still need hardening
+            response = error_response(
+                request,
+                status_code=500,
+                code=ErrorCode.INTERNAL_ERROR,
+                message="服务器内部错误",
+            )
+            return self._finalize_response(
+                request,
+                response,
+                issue_cookie=False,
+            )
         return self._finalize_response(
             request,
             response,

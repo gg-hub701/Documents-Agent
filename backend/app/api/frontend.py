@@ -11,6 +11,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.infrastructure.paths import resolve_relative_path
 
+_EXACT_CLIENT_ROUTES = frozenset({"", "tasks", "privacy"})
+
 
 class ApiNamespaceMiddleware:
     def __init__(self, app: ASGIApp, *, router: Router) -> None:
@@ -95,4 +97,14 @@ def install_frontend_hosting(app: FastAPI, dist_dir: Path) -> None:
                 raise HTTPException(status_code=404) from exc
             if candidate.is_file() and candidate.suffix != ".html":
                 return FileResponse(candidate)
+        if not _is_client_route(path):
+            raise HTTPException(status_code=404)
         return FileResponse(index)
+
+
+def _is_client_route(path: str) -> bool:
+    normalized = path.strip("/")
+    if normalized in _EXACT_CLIENT_ROUTES:
+        return True
+    parts = normalized.split("/")
+    return len(parts) == 2 and parts[0] == "tasks" and bool(parts[1])

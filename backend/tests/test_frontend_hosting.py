@@ -81,12 +81,24 @@ def test_api_root_is_404_not_index_html(tmp_path: Path) -> None:
     assert "<div id=\"root\">" not in response.text
 
 
-def test_path_with_api_prefix_but_not_api_namespace_is_spa(tmp_path: Path) -> None:
+def test_unknown_non_file_route_is_404_not_spa(tmp_path: Path) -> None:
     with TestClient(hosted_app(tmp_path), base_url="http://127.0.0.1:8000") as client:
         response = client.get("/apiary")
 
-    assert response.status_code == 200
-    assert '<div id="root">' in response.text
+    assert response.status_code == 404
+    assert '<div id="root">' not in response.text
+
+
+@pytest.mark.parametrize("path", ["/missing.txt", "/favicon.ico"])
+def test_missing_top_level_files_are_404_not_spa(
+    tmp_path: Path,
+    path: str,
+) -> None:
+    with TestClient(hosted_app(tmp_path), base_url="http://127.0.0.1:8000") as client:
+        response = client.get(path)
+
+    assert response.status_code == 404
+    assert '<div id="root">' not in response.text
 
 
 def test_unknown_api_get_is_404_not_index_html(tmp_path: Path) -> None:

@@ -11,16 +11,18 @@ import urllib.request
 import webbrowser
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Literal, Protocol, cast
+from urllib.parse import SplitResult, unquote, urlsplit
 
 from alembic import command
 from alembic.config import Config as AlembicConfig
 
-from app.infrastructure.office.gate import cleanup_office_automation_processes
+from app.infrastructure.office.gate import LAUNCHER_MANAGED_ENV
 from app.infrastructure.office.status import detect_office_status
+from app.infrastructure.paths import PathForbiddenError, resolve_relative_path
 from app.settings import AppSettings
-from app.worker.main import LAUNCHER_MANAGED_ENV
 
 HealthOutcome = Literal["healthy", "timeout", "shutdown", "child-exit"]
 
@@ -54,6 +56,28 @@ class _HealthProbeResult:
     detail: str | None = None
 
 
+class _FrontendReferenceParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.references: list[str] = []
+
+    def handle_starttag(
+        self,
+        tag: str,
+        attrs: list[tuple[str, str | None]],
+    ) -> None:
+        attributes = dict(attrs)
+        script_source = attributes.get("src")
+        if tag == "script" and script_source:
+            self.references.append(script_source)
+        if tag != "link":
+            return
+        relationships = set((attributes.get("rel") or "").lower().split())
+        href = attributes.get("href")
+        if href and relationships.intersection({"stylesheet", "modulepreload"}):
+            self.references.append(href)
+
+
 def run_launcher(
     config: LauncherConfig,
     *,
@@ -65,7 +89,6 @@ def run_launcher(
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic,
     shutdown_requested: Callable[[], bool] | None = None,
-    cleanup_office: Callable[[], None] | None = None,
 ) -> int:
     root = config.root.expanduser().resolve()
     frontend_dist = _resolve_path(root, config.frontend_dist)
@@ -87,6 +110,17 @@ def run_launcher(
         if not (frontend_dist / "index.html").is_file():
             print(
                 f"Frontend build is missing: {frontend_dist / 'index.html'}. "
+                "Run the frontend build before starting.",
+            )
+            return 1
+        asset_error = _validate_frontend_references(
+            frontend_dist,
+            host=config.host,
+            port=config.port,
+        )
+        if asset_error is not None:
+            print(
+                f"Frontend build is incomplete: {asset_error}. "
                 "Run the frontend build before starting.",
             )
             return 1
@@ -192,24 +226,27 @@ def run_launcher(
         exit_code = 0
     finally:
         if launched:
+            cleanup_started = monotonic()
+            cleanup_deadline = cleanup_started + max(
+                0.0,
+                config.stop_timeout_seconds,
+            )
+            worker_deadline = cleanup_started + (
+                max(0.0, cleanup_deadline - cleanup_started) / 2
+            )
             worker_stopped = _stop_process(
                 "Worker",
                 worker,
-                timeout_seconds=config.stop_timeout_seconds,
+                deadline=worker_deadline,
+                monotonic=monotonic,
             )
             api_stopped = _stop_process(
                 "API",
                 api,
-                timeout_seconds=config.stop_timeout_seconds,
+                deadline=cleanup_deadline,
+                monotonic=monotonic,
             )
-            cleaner = cleanup_office or cleanup_office_automation_processes
-            cleanup_succeeded = True
-            try:
-                cleaner()
-            except Exception as exc:  # noqa: BLE001 - cleanup must not hide exit status
-                cleanup_succeeded = False
-                print(f"Error: Office cleanup failed: {exc}")
-            if not (worker_stopped and api_stopped and cleanup_succeeded):
+            if not (worker_stopped and api_stopped):
                 exit_code = 1
     return exit_code
 
@@ -249,6 +286,64 @@ def _run_migrations(root: Path) -> None:
 
 def _default_office_probe() -> str:
     return detect_office_status().status
+
+
+def _validate_frontend_references(
+    frontend_dist: Path,
+    *,
+    host: str,
+    port: int,
+) -> str | None:
+    index = frontend_dist / "index.html"
+    try:
+        content = index.read_text(encoding="utf-8")
+    except OSError as exc:
+        return f"could not read {index}: {exc}"
+    parser = _FrontendReferenceParser()
+    try:
+        parser.feed(content)
+        parser.close()
+    except Exception as exc:  # noqa: BLE001 - malformed HTML must fail preflight
+        return f"could not parse {index}: {exc}"
+
+    configured_origin = urlsplit(_http_url(host, port))
+    for raw_reference in parser.references:
+        reference = urlsplit(raw_reference)
+        if reference.scheme or reference.netloc:
+            try:
+                reference_scheme = (
+                    reference.scheme or configured_origin.scheme
+                )
+                same_origin = (
+                    reference_scheme == configured_origin.scheme
+                    and reference.hostname == configured_origin.hostname
+                    and _effective_url_port(reference)
+                    == _effective_url_port(configured_origin)
+                )
+            except ValueError:
+                return f"invalid asset URL {raw_reference!r}"
+            if not same_origin:
+                continue
+        relative_path = unquote(reference.path).lstrip("/")
+        if not relative_path:
+            return f"asset URL {raw_reference!r} has no file path"
+        try:
+            candidate = resolve_relative_path(frontend_dist, relative_path)
+        except PathForbiddenError:
+            return f"asset URL {raw_reference!r} leaves the frontend build"
+        if not candidate.is_file():
+            return (
+                f"referenced asset {raw_reference!r} does not exist at "
+                f"{candidate}"
+            )
+    return None
+
+
+def _effective_url_port(parsed: SplitResult) -> int:
+    port = parsed.port
+    if port is not None:
+        return port
+    return 443 if parsed.scheme == "https" else 80
 
 
 def _http_url(host: str, port: int) -> str:
@@ -386,7 +481,8 @@ def _stop_process(
     name: str,
     process: _LauncherProcess | None,
     *,
-    timeout_seconds: float,
+    deadline: float,
+    monotonic: Callable[[], float],
 ) -> bool:
     if process is None:
         return True
@@ -397,6 +493,7 @@ def _stop_process(
         pass
 
     print(f"Stopping {name}...")
+    remaining = max(0.0, deadline - monotonic())
     signal_sent = False
     if sys.platform == "win32":
         ctrl_break = getattr(signal, "CTRL_BREAK_EVENT", None)
@@ -413,22 +510,63 @@ def _stop_process(
         except (OSError, ValueError) as exc:
             print(f"Warning: could not terminate {name}: {exc}")
 
-    if signal_sent:
+    if signal_sent and remaining > 0:
+        graceful_budget = remaining / 2
         try:
-            process.wait(timeout=max(0.0, timeout_seconds))
-            return _process_has_exited(name, process)
+            process.wait(timeout=graceful_budget)
+            if _process_has_exited(name, process):
+                return True
         except subprocess.TimeoutExpired:
-            print(f"{name} did not stop within {timeout_seconds:g} seconds.")
+            print(
+                f"{name} did not stop within {graceful_budget:g} seconds.",
+            )
         except (OSError, ValueError) as exc:
             print(f"Warning: while waiting for {name}: {exc}")
 
+    remaining = max(0.0, deadline - monotonic())
+    _terminate_owned_process_tree(
+        name,
+        process,
+        timeout_seconds=remaining,
+    )
+    return _process_has_exited(name, process)
+
+
+def _terminate_owned_process_tree(
+    name: str,
+    process: _LauncherProcess,
+    *,
+    timeout_seconds: float,
+) -> None:
+    pid = getattr(process, "pid", None)
+    if sys.platform == "win32" and isinstance(pid, int):
+        bounded_timeout = max(0.0, timeout_seconds)
+        command_timeout = bounded_timeout / 2
+        try:
+            result = subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                capture_output=True,
+                check=False,
+                timeout=command_timeout,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            print(f"Warning: could not terminate {name} process tree: {exc}")
+        else:
+            if result.returncode == 0:
+                try:
+                    process.wait(timeout=bounded_timeout - command_timeout)
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    with contextlib.suppress(OSError, ValueError):
+                        process.kill()
+                return
+            print(
+                f"Warning: taskkill for {name} exited with code "
+                f"{result.returncode}.",
+            )
     try:
         process.kill()
     except (OSError, ValueError) as exc:
         print(f"Warning: could not kill {name}: {exc}")
-    with contextlib.suppress(OSError, ValueError, subprocess.TimeoutExpired):
-        process.wait(timeout=1.0)
-    return _process_has_exited(name, process)
 
 
 def _process_has_exited(

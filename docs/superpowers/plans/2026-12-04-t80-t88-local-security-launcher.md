@@ -22,7 +22,7 @@
 - Security-disabled test applications are allowed only for tests not exercising the security boundary.
 - Worker and API run in separate process groups.
 - Startup order is migration, Worker, API, health check, browser.
-- Shutdown order is Worker, API, Office automation cleanup.
+- Shutdown order is Worker, API, with each launcher-owned process tree bounded by one overall cleanup deadline. Managed shutdown does not scan Office executables globally.
 - Unknown `/api/*` routes never return SPA HTML.
 - Every behavior change follows red-green-refactor TDD.
 - Branch names use type prefix plus task names and do not contain a role name.
@@ -1512,7 +1512,7 @@ Implementation requirements:
 8. Poll `http://{host}:{port}/health` with `urllib.request.urlopen`, using the injected `monotonic()` and `sleep()` functions to enforce the deadline.
 9. Open `http://{host}:{port}` only after health.
 10. Stop Worker before API using CTRL_BREAK_EVENT/send_signal on Windows, terminate fallback on other platforms, then kill after timeout.
-11. Always call `cleanup_office_automation_processes()` after child shutdown.
+11. Terminate each launcher-owned Worker/API process tree and never call the blanket Office automation sweep from the managed launcher path.
 12. Return `0` only after a requested clean shutdown.
 
 Create root `start.cmd`:

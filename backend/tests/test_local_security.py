@@ -74,6 +74,10 @@ def test_security_rejects_wrong_port_and_malformed_host(tmp_path: Path) -> None:
 def test_denied_health_and_api_responses_are_no_store(tmp_path: Path) -> None:
     with TestClient(secure_app(tmp_path), base_url=LOCAL_ORIGIN) as client:
         health = client.get("/health", headers={"Host": "evil.example"})
+        static_path = client.get(
+            "/missing.txt",
+            headers={"Host": "evil.example"},
+        )
         api = client.post(
             "/api/v1/tasks",
             json={"upload_ids": [], "instruction": "拒绝缓存测试"},
@@ -84,9 +88,36 @@ def test_denied_health_and_api_responses_are_no_store(tmp_path: Path) -> None:
         )
 
     assert health.status_code == 403
+    assert static_path.status_code == 403
     assert api.status_code == 403
     assert health.headers["Cache-Control"] == "no-store"
+    assert static_path.headers["Cache-Control"] == "no-store"
     assert api.headers["Cache-Control"] == "no-store"
+
+
+def test_unhandled_error_is_finalized_with_security_headers_and_request_id(
+    tmp_path: Path,
+) -> None:
+    app = secure_app(tmp_path)
+
+    @app.get("/__test_unhandled_error")
+    def raise_unhandled_error() -> None:
+        raise RuntimeError("synthetic failure")
+
+    with TestClient(
+        app,
+        base_url=LOCAL_ORIGIN,
+        raise_server_exceptions=False,
+    ) as client:
+        response = client.get("/__test_unhandled_error")
+
+    assert response.status_code == 500
+    assert response.json()["code"] == "INTERNAL_ERROR"
+    assert response.json()["request_id"] == response.headers["X-Request-ID"]
+    assert response.headers["Content-Security-Policy"]
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["X-Frame-Options"] == "DENY"
+    assert response.headers["Cache-Control"] == "no-store"
 
 
 def test_non_ascii_cookie_value_fails_closed() -> None:
@@ -149,6 +180,28 @@ def test_loopback_host_variants_are_allowed(tmp_path: Path) -> None:
         ]
 
     assert [response.status_code for response in responses] == [200, 200]
+
+
+def test_bare_loopback_host_canonicalizes_to_default_port_80() -> None:
+    policy = LocalSecurityPolicy(
+        api_port=80,
+        allowed_origins=frozenset(),
+        session_token="session-token",
+    )
+
+    assert policy.host_is_allowed("127.0.0.1") is True
+    assert policy.host_is_allowed("localhost") is True
+    assert policy.host_is_allowed("[::1]") is True
+
+
+def test_bare_loopback_host_is_rejected_for_non_default_port() -> None:
+    policy = LocalSecurityPolicy(
+        api_port=8000,
+        allowed_origins=frozenset(),
+        session_token="session-token",
+    )
+
+    assert policy.host_is_allowed("localhost") is False
 
 
 def test_mutating_request_requires_origin_cookie_and_header(tmp_path: Path) -> None:
@@ -259,3 +312,17 @@ def test_security_headers_and_no_wildcard_cors(tmp_path: Path) -> None:
     ]
     assert "access-control-allow-origin" not in response.headers
     assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_interactive_docs_are_disabled_but_openapi_json_remains(
+    tmp_path: Path,
+) -> None:
+    with TestClient(secure_app(tmp_path), base_url=LOCAL_ORIGIN) as client:
+        swagger = client.get("/docs")
+        redoc = client.get("/redoc")
+        openapi = client.get("/api/v1/openapi.json")
+
+    assert swagger.status_code == 404
+    assert redoc.status_code == 404
+    assert openapi.status_code == 200
+    assert openapi.json()["info"]["title"] == "文档处理办公 Agent API"

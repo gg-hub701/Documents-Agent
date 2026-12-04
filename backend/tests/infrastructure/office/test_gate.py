@@ -216,6 +216,79 @@ def test_windows_timeout_cleanup_rejects_nonzero_taskkill_result(
     assert kills == ["killed"]
 
 
+def test_managed_timeout_cleanup_only_terminates_owned_process_tree(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+
+    class Process:
+        pid = 4322
+        returncode: int | None = None
+        calls = 0
+
+        def communicate(self, timeout: float) -> tuple[str, str]:
+            del timeout
+            self.calls += 1
+            if self.calls == 1:
+                raise subprocess.TimeoutExpired(cmd="powershell", timeout=1)
+            self.returncode = 0
+            return "", ""
+
+        def kill(self) -> None:
+            events.append("kill-root")
+
+    process = Process()
+
+    def fake_which(_name: str) -> str:
+        return "pwsh.exe"
+
+    def fake_popen(
+        *_args: object,
+        **_kwargs: object,
+    ) -> Process:
+        return process
+
+    def record_owned_tree(_process: object) -> None:
+        events.append("owned-tree")
+
+    def record_blanket_sweep(_application: str) -> None:
+        events.append("blanket-office-sweep")
+
+    monkeypatch.setenv("DOC_AGENT_LAUNCHER_MANAGED", "1")
+    monkeypatch.setattr(gate_module.shutil, "which", fake_which)
+    monkeypatch.setattr(
+        gate_module.subprocess,
+        "Popen",
+        fake_popen,
+    )
+    monkeypatch.setattr(
+        gate_module,
+        "_terminate_process_tree",
+        record_owned_tree,
+    )
+    monkeypatch.setattr(
+        gate_module,
+        "_terminate_office_automation_processes",
+        record_blanket_sweep,
+    )
+
+    source = tmp_path / "source.docx"
+    source.write_bytes(b"source")
+    runner = gate_module.PowerShellComRunner()
+
+    with pytest.raises(OfficeComTimeoutError):
+        runner.run(
+            "word",
+            source,
+            tmp_path / "output.pdf",
+            "pdf",
+            1,
+        )
+
+    assert events == ["owned-tree"]
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell process test")
 def test_powershell_runner_kills_real_timed_out_process(
     tmp_path: Path,
