@@ -107,7 +107,7 @@ pnpm --dir frontend build
 .\start.cmd
 ```
 
-`start.cmd` 会先执行数据库迁移，再按 Worker -> API 的顺序启动两个独立子进程。Launcher 轮询 `http://127.0.0.1:8000/health`，只有健康检查成功后才打开浏览器；页面和 API 均由 FastAPI 使用 `frontend/dist` 同源提供。Office 不可用时只打印警告，不阻止应用启动。
+`start.cmd` 会先执行数据库迁移，再按 Worker -> API 的顺序启动两个独立子进程。Launcher 根据 `DOC_AGENT_API_HOST` 和 `DOC_AGENT_API_PORT` 轮询 `http://<host>:<port>/health`，例如默认配置为 `http://127.0.0.1:8000/health`。只有健康检查成功后才打开浏览器；页面和 API 均由 FastAPI 使用 `frontend/dist` 同源提供。Office 不可用时只打印警告，不阻止应用启动。
 
 健康检查失败、迁移失败、任一子进程提前退出或缺少 `frontend/dist/index.html` 时，Launcher 不会打开浏览器，并返回非零退出码；`start.cmd` 会保留错误窗口。按 `Ctrl+C` 退出时，Launcher 先停止 Worker，再停止 API，最后清理超时的 Office 自动化进程。
 
