@@ -86,6 +86,10 @@ def _process_name(command: list[str]) -> str:
     return "worker" if "app.worker.main" in command else "api"
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows process-group behavior",
+)
 def test_launcher_starts_and_stops_in_required_order(
     tmp_path: Path,
 ) -> None:
@@ -153,6 +157,10 @@ def test_launcher_starts_and_stops_in_required_order(
         assert kwargs["env"]["DOC_AGENT_LAUNCHER_MANAGED"] == "1"
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows process-group behavior",
+)
 def test_launcher_does_not_open_browser_when_health_times_out(
     tmp_path: Path,
 ) -> None:
@@ -493,6 +501,10 @@ def test_launcher_warns_but_continues_when_office_is_unavailable(
     assert "start:worker" in events
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows process-group behavior",
+)
 def test_launcher_uses_windows_process_groups_and_ctrl_break(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -724,6 +736,10 @@ def test_launcher_uses_one_overall_stop_deadline_for_both_children(
     assert waits[-1][0] == "api"
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows process-tree termination behavior",
+)
 def test_launcher_returns_nonzero_when_child_survives_kill(
     tmp_path: Path,
 ) -> None:
@@ -753,6 +769,10 @@ def test_launcher_returns_nonzero_when_child_survives_kill(
     assert "kill:api" in events
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows process-tree cleanup behavior",
+)
 def test_launcher_returns_nonzero_when_owned_tree_cleanup_fails(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -797,6 +817,10 @@ def test_launcher_returns_nonzero_when_owned_tree_cleanup_fails(
     assert "kill:api" in events
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows process-group behavior",
+)
 def test_launcher_treats_keyboard_interrupt_as_clean_shutdown(
     tmp_path: Path,
 ) -> None:

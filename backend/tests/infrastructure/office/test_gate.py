@@ -216,6 +216,10 @@ def test_windows_timeout_cleanup_rejects_nonzero_taskkill_result(
     assert kills == ["killed"]
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows Office process ownership behavior",
+)
 def test_managed_timeout_terminates_only_new_office_pid_outside_tree(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -313,6 +317,10 @@ def test_managed_timeout_terminates_only_new_office_pid_outside_tree(
     assert "blanket-office-sweep" not in events
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows Office process ownership behavior",
+)
 def test_managed_success_exit_reconciles_new_office_pid(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
