@@ -161,9 +161,11 @@ def test_windows_timeout_cleanup_terminates_the_full_process_tree(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[list[str]] = []
+    call_options: list[dict[str, object]] = []
 
-    def record(command: list[str], **_: object) -> None:
+    def record(command: list[str], **kwargs: object) -> None:
         calls.append(command)
+        call_options.append(kwargs)
 
     class Process:
         pid = 4321
@@ -176,6 +178,7 @@ def test_windows_timeout_cleanup_terminates_the_full_process_tree(
     gate_module._terminate_process_tree(Process())  # type: ignore[arg-type]
 
     assert calls == [["taskkill", "/PID", "4321", "/T", "/F"]]
+    assert call_options[0]["timeout"] == gate_module.OFFICE_CLEANUP_TIMEOUT_SECONDS
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell process test")
@@ -205,12 +208,14 @@ def test_office_process_snapshot_only_tracks_automation_instances(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     commands: list[list[str]] = []
+    call_options: list[dict[str, object]] = []
 
     def fake_run(
         command: list[str],
-        **_: object,
+        **kwargs: object,
     ) -> subprocess.CompletedProcess[str]:
         commands.append(command)
+        call_options.append(kwargs)
         return subprocess.CompletedProcess(
             command,
             0,
@@ -231,6 +236,55 @@ def test_office_process_snapshot_only_tracks_automation_instances(
     assert "/automation" in script
     assert "-Embedding" in script
     assert "EXCEL.EXE" in script
+    assert call_options[0]["timeout"] == gate_module.OFFICE_CLEANUP_TIMEOUT_SECONDS
+
+
+def test_office_taskkill_cleanup_is_bounded_and_reports_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def process_ids(_application: str) -> set[int]:
+        return {123}
+
+    def timed_out(
+        command: list[str],
+        **kwargs: object,
+    ) -> subprocess.CompletedProcess[bytes]:
+        calls.append(kwargs)
+        timeout = kwargs.get("timeout")
+        assert isinstance(timeout, float)
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(gate_module, "_office_process_ids", process_ids)
+    monkeypatch.setattr(gate_module.subprocess, "run", timed_out)
+
+    with pytest.raises(RuntimeError, match="word"):
+        gate_module._terminate_office_automation_processes("word")
+
+    assert calls[0]["timeout"] == gate_module.OFFICE_CLEANUP_TIMEOUT_SECONDS
+
+
+def test_cleanup_continues_after_failure_and_raises_aggregate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    def terminate(application: str) -> None:
+        calls.append(application)
+        if application == "excel":
+            raise RuntimeError("excel cleanup failed")
+
+    monkeypatch.setattr(
+        gate_module,
+        "_terminate_office_automation_processes",
+        terminate,
+    )
+
+    with pytest.raises(RuntimeError, match="excel cleanup failed"):
+        gate_module.cleanup_office_automation_processes()
+
+    assert calls == ["word", "excel", "powerpoint"]
 
 
 def test_cleanup_covers_all_office_automation_applications(

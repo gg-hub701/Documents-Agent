@@ -6,6 +6,8 @@ import os
 import signal
 import subprocess
 import sys
+import urllib.error
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -23,12 +25,16 @@ class FakeProcess:
         *,
         exits_on_signal: bool = True,
         wait_times_out: bool = False,
+        wait_always_times_out: bool = False,
+        stays_alive_after_kill: bool = False,
     ) -> None:
         self.name = name
         self.events = events
         self.exit_after = exit_after
         self.exits_on_signal = exits_on_signal
         self.wait_times_out = wait_times_out
+        self.wait_always_times_out = wait_always_times_out
+        self.stays_alive_after_kill = stays_alive_after_kill
         self.polls = 0
         self.exit_code: int | None = None
         self.waits = 0
@@ -52,12 +58,15 @@ class FakeProcess:
 
     def kill(self) -> None:
         self.events.append(f"kill:{self.name}")
-        self.exit_code = 1
+        if not self.stays_alive_after_kill:
+            self.exit_code = 1
 
     def wait(self, timeout: float) -> int:
         del timeout
         self.waits += 1
-        if self.wait_times_out and self.waits == 1:
+        if self.wait_always_times_out or (
+            self.wait_times_out and self.waits == 1
+        ):
             raise subprocess.TimeoutExpired(cmd=self.name, timeout=0.1)
         return self.exit_code or 0
 
@@ -142,6 +151,7 @@ def test_launcher_starts_and_stops_in_required_order(
         assert expected_paths[0] in python_path
         assert expected_paths[1] in python_path
         assert kwargs["cwd"] == tmp_path.resolve()
+        assert kwargs["env"]["DOC_AGENT_LAUNCHER_MANAGED"] == "1"
 
 
 def test_launcher_does_not_open_browser_when_health_times_out(
@@ -185,6 +195,165 @@ def test_launcher_does_not_open_browser_when_health_times_out(
         "stop:api",
         "office-cleanup",
     ]
+
+
+def test_launcher_rejects_health_observed_after_deadline(
+    tmp_path: Path,
+) -> None:
+    events: list[str] = []
+    frontend_dist = _frontend_dist(tmp_path)
+    now = [0.0]
+    probe_times: list[float] = []
+
+    def health_probe(_url: str) -> bool:
+        probe_times.append(now[0])
+        return len(probe_times) > 1
+
+    def sleep(_seconds: float) -> None:
+        now[0] += 1.1
+
+    code = run_launcher(
+        LauncherConfig(
+            root=tmp_path,
+            frontend_dist=frontend_dist,
+            health_timeout_seconds=1.0,
+            health_interval_seconds=1.0,
+        ),
+        migrate=lambda: None,
+        office_probe=lambda: "available",
+        process_factory=lambda command, **_kwargs: FakeProcess(
+            _process_name(command),
+            events,
+            exit_after=-1,
+        ),
+        health_probe=health_probe,
+        browser_open=lambda _url: events.append("browser"),
+        sleep=sleep,
+        monotonic=lambda: now[0],
+        shutdown_requested=lambda: "browser" in events,
+        cleanup_office=lambda: events.append("office-cleanup"),
+    )
+
+    assert code != 0
+    assert probe_times == [0.0]
+    assert "browser" not in events
+    assert "office-cleanup" in events
+
+
+def test_launcher_bounds_default_health_probe_to_remaining_deadline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    frontend_dist = _frontend_dist(tmp_path)
+    now = [0.0]
+    timeout_seconds = 0.25
+    calls: list[tuple[float, float]] = []
+
+    class Response:
+        status = 503
+
+        def __enter__(self) -> Response:
+            return self
+
+        def __exit__(
+            self,
+            _exc_type: object,
+            _exc: object,
+            _traceback: object,
+        ) -> None:
+            pass
+
+    def fake_urlopen(_url: str, *, timeout: float) -> Response:
+        calls.append((now[0], timeout))
+        return Response()
+
+    monkeypatch.setattr(
+        launcher_module.urllib.request,
+        "urlopen",
+        fake_urlopen,
+    )
+
+    code = run_launcher(
+        LauncherConfig(
+            root=tmp_path,
+            frontend_dist=frontend_dist,
+            health_timeout_seconds=timeout_seconds,
+            health_interval_seconds=0.1,
+        ),
+        migrate=lambda: None,
+        office_probe=lambda: "available",
+        process_factory=lambda command, **_kwargs: FakeProcess(
+            _process_name(command),
+            events,
+            exit_after=-1,
+        ),
+        browser_open=lambda _url: events.append("browser"),
+        sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
+        monotonic=lambda: now[0],
+        shutdown_requested=lambda: False,
+        cleanup_office=lambda: None,
+    )
+
+    assert code != 0
+    assert calls
+    for observed_at, probe_timeout in calls:
+        assert observed_at < timeout_seconds
+        assert probe_timeout <= timeout_seconds - observed_at
+
+
+def test_launcher_reports_last_http_status_on_health_timeout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    events: list[str] = []
+    frontend_dist = _frontend_dist(tmp_path)
+    now = [0.0]
+
+    def fake_urlopen(
+        url: str,
+        *,
+        timeout: float,
+    ) -> object:
+        del timeout
+        raise urllib.error.HTTPError(
+            url,
+            503,
+            "Service Unavailable",
+            hdrs=Message(),
+            fp=None,
+        )
+
+    monkeypatch.setattr(
+        launcher_module.urllib.request,
+        "urlopen",
+        fake_urlopen,
+    )
+
+    code = run_launcher(
+        LauncherConfig(
+            root=tmp_path,
+            frontend_dist=frontend_dist,
+            health_timeout_seconds=0.3,
+            health_interval_seconds=0.1,
+        ),
+        migrate=lambda: None,
+        office_probe=lambda: "available",
+        process_factory=lambda command, **_kwargs: FakeProcess(
+            _process_name(command),
+            events,
+            exit_after=-1,
+        ),
+        browser_open=lambda _url: events.append("browser"),
+        sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
+        monotonic=lambda: now[0],
+        shutdown_requested=lambda: False,
+        cleanup_office=lambda: None,
+    )
+
+    assert code != 0
+    assert "HTTP 503" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("failing_name", ["worker", "api"])
@@ -397,6 +566,66 @@ def test_launcher_kills_a_child_after_stop_timeout(tmp_path: Path) -> None:
     assert "kill:worker" in events
     assert "kill:api" in events
     assert events.index("kill:worker") < events.index("kill:api")
+
+
+def test_launcher_returns_nonzero_when_child_survives_kill(
+    tmp_path: Path,
+) -> None:
+    events: list[str] = []
+    frontend_dist = _frontend_dist(tmp_path)
+
+    code = run_launcher(
+        LauncherConfig(root=tmp_path, frontend_dist=frontend_dist),
+        migrate=lambda: None,
+        office_probe=lambda: "available",
+        process_factory=lambda command, **_kwargs: FakeProcess(
+            _process_name(command),
+            events,
+            exit_after=-1,
+            exits_on_signal=False,
+            wait_always_times_out=True,
+            stays_alive_after_kill=True,
+        ),
+        health_probe=lambda _url: True,
+        browser_open=lambda _url: events.append("browser"),
+        sleep=lambda _seconds: None,
+        shutdown_requested=lambda: "browser" in events,
+        cleanup_office=lambda: None,
+    )
+
+    assert code != 0
+    assert "kill:worker" in events
+    assert "kill:api" in events
+
+
+def test_launcher_returns_nonzero_when_office_cleanup_fails(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    events: list[str] = []
+    frontend_dist = _frontend_dist(tmp_path)
+
+    def fail_cleanup() -> None:
+        raise RuntimeError("office cleanup failed")
+
+    code = run_launcher(
+        LauncherConfig(root=tmp_path, frontend_dist=frontend_dist),
+        migrate=lambda: None,
+        office_probe=lambda: "available",
+        process_factory=lambda command, **_kwargs: FakeProcess(
+            _process_name(command),
+            events,
+            exit_after=-1,
+        ),
+        health_probe=lambda _url: True,
+        browser_open=lambda _url: events.append("browser"),
+        sleep=lambda _seconds: None,
+        shutdown_requested=lambda: "browser" in events,
+        cleanup_office=fail_cleanup,
+    )
+
+    assert code != 0
+    assert "office cleanup failed" in capsys.readouterr().out
 
 
 def test_launcher_treats_keyboard_interrupt_as_clean_shutdown(

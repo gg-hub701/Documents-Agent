@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import signal
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -110,6 +112,136 @@ async def test_worker_run_cleans_office_after_interrupt(
         await worker_main.run(Runner())  # type: ignore[arg-type]
 
     assert events == ["run", "office-cleanup"]
+
+
+@pytest.mark.asyncio
+async def test_worker_run_can_defer_office_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.worker import main as worker_main
+
+    events: list[str] = []
+
+    class Loop:
+        def add_signal_handler(self, _signal: object, _handler: object) -> None:
+            raise NotImplementedError
+
+    class Runner:
+        async def run_forever(self) -> None:
+            events.append("run")
+            raise KeyboardInterrupt
+
+        def stop(self) -> None:
+            events.append("stop")
+
+    monkeypatch.setattr(worker_main.asyncio, "get_running_loop", Loop)
+    monkeypatch.setattr(
+        worker_main,
+        "cleanup_office_automation_processes",
+        lambda: events.append("office-cleanup"),
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        await worker_main.run(  # type: ignore[call-arg]
+            Runner(),  # type: ignore[arg-type]
+            cleanup_office=False,
+        )
+
+    assert events == ["run"]
+
+
+@pytest.mark.asyncio
+async def test_worker_registers_windows_sigbreak_to_stop_runner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.worker import main as worker_main
+
+    events: list[str] = []
+    registered: dict[int, Any] = {}
+    attempted: list[int] = []
+
+    class Loop:
+        def add_signal_handler(self, signal_name: int, _handler: object) -> None:
+            attempted.append(signal_name)
+            raise NotImplementedError
+
+    class Runner:
+        async def run_forever(self) -> None:
+            events.append("run")
+
+        def stop(self) -> None:
+            events.append("stop")
+
+    def register(signal_name: int, handler: Any) -> object:
+        registered[signal_name] = handler
+        return signal.SIG_DFL
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(worker_main.signal, "SIGBREAK", 21, raising=False)
+    monkeypatch.setattr(worker_main.signal, "signal", register)
+    monkeypatch.setattr(worker_main.asyncio, "get_running_loop", Loop)
+    monkeypatch.setattr(
+        worker_main,
+        "cleanup_office_automation_processes",
+        lambda: None,
+    )
+
+    await worker_main.run(Runner())  # type: ignore[arg-type]
+
+    assert 21 in attempted
+    assert 21 in registered
+    registered[21](21, None)
+    assert events == ["run", "stop"]
+
+
+@pytest.mark.parametrize(
+    ("managed_value", "expected_cleanup"),
+    [(None, True), ("1", False)],
+)
+def test_worker_main_selects_office_cleanup_ownership_from_launcher_flag(
+    monkeypatch: pytest.MonkeyPatch,
+    managed_value: str | None,
+    expected_cleanup: bool,
+) -> None:
+    from app.worker import main as worker_main
+
+    captured: list[bool] = []
+    events: list[str] = []
+
+    if managed_value is None:
+        monkeypatch.delenv("DOC_AGENT_LAUNCHER_MANAGED", raising=False)
+    else:
+        monkeypatch.setenv("DOC_AGENT_LAUNCHER_MANAGED", managed_value)
+
+    class Engine:
+        def dispose(self) -> None:
+            events.append("engine-dispose")
+
+    class Runner:
+        def stop(self) -> None:
+            events.append("runner-stop")
+
+    async def fake_run(
+        _runner: object,
+        *,
+        cleanup_office: bool = True,
+    ) -> None:
+        captured.append(cleanup_office)
+
+    monkeypatch.setattr(worker_main, "AppSettings", type("Settings", (), {
+        "from_env": staticmethod(lambda: object()),
+    }))
+    monkeypatch.setattr(
+        worker_main,
+        "build_worker_runner",
+        lambda _settings: (Engine(), Runner()),
+    )
+    monkeypatch.setattr(worker_main, "run", fake_run)
+
+    worker_main.main()
+
+    assert captured == [expected_cleanup]
+    assert events == ["engine-dispose"]
 
 
 def test_worker_main_stops_runner_after_keyboard_interrupt(

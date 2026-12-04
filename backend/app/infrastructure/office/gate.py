@@ -22,6 +22,7 @@ OfficeOperation = Literal["pdf", "recalculate", "fields"]
 
 _COM_SEMAPHORE = threading.BoundedSemaphore(1)
 _MAX_CAPTURE_CHARS = 4096
+OFFICE_CLEANUP_TIMEOUT_SECONDS = 5.0
 
 
 class OfficeComError(DocumentToolError):
@@ -30,6 +31,10 @@ class OfficeComError(DocumentToolError):
 
 class OfficeUnavailableError(OfficeComError):
     """Office COM cannot run on this host."""
+
+
+class OfficeCleanupError(RuntimeError):
+    """Office cleanup could not complete within its bounded operations."""
 
 
 class OfficeComTimeoutError(OfficeComError):
@@ -165,7 +170,8 @@ def _sha256(path: Path) -> str:
 
 def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
     if sys.platform == "win32":
-        with contextlib.suppress(OSError):
+        failure: OSError | subprocess.TimeoutExpired | None = None
+        try:
             subprocess.run(
                 [
                     "taskkill",
@@ -176,9 +182,17 @@ def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
                 ],
                 capture_output=True,
                 check=False,
+                timeout=OFFICE_CLEANUP_TIMEOUT_SECONDS,
             )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            failure = exc
         with contextlib.suppress(OSError):
             process.kill()
+        if failure is not None:
+            raise OfficeCleanupError(
+                f"process tree termination failed for PID {process.pid}: "
+                f"{failure}",
+            ) from failure
         return
     with contextlib.suppress(OSError):
         process.kill()
@@ -208,20 +222,35 @@ def _office_process_ids(application: OfficeApplication) -> set[int]:
         "} | "
         "Select-Object -ExpandProperty ProcessId"
     )
-    result = subprocess.run(
-        [
-            executable,
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            script,
-        ],
-        capture_output=True,
-        check=False,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    try:
+        result = subprocess.run(
+            [
+                executable,
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                script,
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=OFFICE_CLEANUP_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise OfficeCleanupError(
+            f"{application}: process discovery timed out",
+        ) from exc
+    except OSError as exc:
+        raise OfficeCleanupError(
+            f"{application}: process discovery failed: {exc}",
+        ) from exc
+    if result.returncode != 0:
+        raise OfficeCleanupError(
+            f"{application}: process discovery exited with code "
+            f"{result.returncode}",
+        )
     ids: set[int] = set()
     for row in result.stdout.splitlines():
         with contextlib.suppress(ValueError):
@@ -232,18 +261,42 @@ def _office_process_ids(application: OfficeApplication) -> set[int]:
 def _terminate_office_automation_processes(
     application: OfficeApplication,
 ) -> None:
+    failures: list[str] = []
     for process_id in _office_process_ids(application):
-        with contextlib.suppress(OSError):
-            subprocess.run(
+        try:
+            result = subprocess.run(
                 ["taskkill", "/PID", str(process_id), "/F"],
                 capture_output=True,
                 check=False,
+                timeout=OFFICE_CLEANUP_TIMEOUT_SECONDS,
             )
+        except subprocess.TimeoutExpired:
+            failures.append(f"PID {process_id} termination timed out")
+        except OSError as exc:
+            failures.append(f"PID {process_id} termination failed: {exc}")
+        else:
+            if result.returncode != 0:
+                failures.append(
+                    f"PID {process_id} termination exited with code "
+                    f"{result.returncode}",
+                )
+    if failures:
+        raise OfficeCleanupError(
+            f"{application}: " + "; ".join(failures),
+        )
 
 
 def cleanup_office_automation_processes() -> None:
+    failures: list[str] = []
     for application in _OFFICE_IMAGES:
-        _terminate_office_automation_processes(application)
+        try:
+            _terminate_office_automation_processes(application)
+        except Exception as exc:  # noqa: BLE001 - report all application failures
+            failures.append(f"{application}: {exc}")
+    if failures:
+        raise OfficeCleanupError(
+            "Office cleanup failed: " + "; ".join(failures),
+        )
 
 
 class PowerShellComRunner:

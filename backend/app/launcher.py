@@ -20,6 +20,7 @@ from alembic.config import Config as AlembicConfig
 from app.infrastructure.office.gate import cleanup_office_automation_processes
 from app.infrastructure.office.status import detect_office_status
 from app.settings import AppSettings
+from app.worker.main import LAUNCHER_MANAGED_ENV
 
 HealthOutcome = Literal["healthy", "timeout", "shutdown", "child-exit"]
 
@@ -47,6 +48,12 @@ class LauncherConfig:
     stop_timeout_seconds: float = 10.0
 
 
+@dataclass(frozen=True, slots=True)
+class _HealthProbeResult:
+    healthy: bool
+    detail: str | None = None
+
+
 def run_launcher(
     config: LauncherConfig,
     *,
@@ -68,6 +75,7 @@ def run_launcher(
     should_shutdown = shutdown_requested or (lambda: False)
     base_url = _http_url(config.host, config.port)
     health_url = f"{base_url}/health"
+    exit_code = 1
 
     try:
         if sys.version_info[:2] != (3, 11):
@@ -137,64 +145,73 @@ def run_launcher(
 
         assert worker is not None
         assert api is not None
-        health_outcome, detail = _wait_for_health(
+        health_outcome, detail, health_diagnostic = _wait_for_health(
             worker,
             api,
             health_url=health_url,
             timeout_seconds=config.health_timeout_seconds,
             interval_seconds=config.health_interval_seconds,
-            health_probe=health_probe or _default_health_probe,
+            health_probe=health_probe,
             sleep=sleep,
             monotonic=monotonic,
             shutdown_requested=should_shutdown,
         )
         if health_outcome == "shutdown":
-            return 0
-        if health_outcome == "child-exit":
+            exit_code = 0
+        elif health_outcome == "child-exit":
             print(detail or "An application process exited during startup.")
             return 1
-        if health_outcome == "timeout":
-            print(
+        elif health_outcome == "timeout":
+            message = (
                 f"Health check timed out after "
-                f"{config.health_timeout_seconds:g} seconds: {health_url}",
+                f"{config.health_timeout_seconds:g} seconds: {health_url}"
             )
+            if health_diagnostic:
+                message += f" Last health result: {health_diagnostic}."
+            print(message)
             return 1
+        else:
+            opener = browser_open or webbrowser.open
+            try:
+                opener(base_url)
+            except Exception as exc:  # noqa: BLE001 - the server remains usable
+                print(f"Warning: could not open the browser: {exc}")
+            print(f"Doc Agent is running at {base_url}")
 
-        opener = browser_open or webbrowser.open
-        try:
-            opener(base_url)
-        except Exception as exc:  # noqa: BLE001 - the server remains usable
-            print(f"Warning: could not open the browser: {exc}")
-        print(f"Doc Agent is running at {base_url}")
-
-        while True:
-            if should_shutdown():
-                return 0
-            detail = _child_exit(worker, api)
-            if detail is not None:
-                print(detail)
-                return 1
-            sleep(max(0.01, config.health_interval_seconds))
+            while True:
+                if should_shutdown():
+                    exit_code = 0
+                    break
+                detail = _child_exit(worker, api)
+                if detail is not None:
+                    print(detail)
+                    return 1
+                sleep(max(0.01, config.health_interval_seconds))
     except KeyboardInterrupt:
         print("Shutdown requested.")
-        return 0
+        exit_code = 0
     finally:
         if launched:
-            _stop_process(
+            worker_stopped = _stop_process(
                 "Worker",
                 worker,
                 timeout_seconds=config.stop_timeout_seconds,
             )
-            _stop_process(
+            api_stopped = _stop_process(
                 "API",
                 api,
                 timeout_seconds=config.stop_timeout_seconds,
             )
             cleaner = cleanup_office or cleanup_office_automation_processes
+            cleanup_succeeded = True
             try:
                 cleaner()
             except Exception as exc:  # noqa: BLE001 - cleanup must not hide exit status
-                print(f"Warning: Office cleanup failed: {exc}")
+                cleanup_succeeded = False
+                print(f"Error: Office cleanup failed: {exc}")
+            if not (worker_stopped and api_stopped and cleanup_succeeded):
+                exit_code = 1
+    return exit_code
 
 
 def main() -> int:
@@ -241,12 +258,30 @@ def _http_url(host: str, port: int) -> str:
     return f"http://{normalized_host}:{port}"
 
 
-def _default_health_probe(url: str) -> bool:
+def _default_health_probe(
+    url: str,
+    timeout_seconds: float,
+) -> _HealthProbeResult:
     try:
-        with urllib.request.urlopen(url, timeout=2) as response:
-            return response.status == 200
-    except (OSError, urllib.error.URLError):
-        return False
+        with urllib.request.urlopen(
+            url,
+            timeout=min(2.0, timeout_seconds),
+        ) as response:
+            status = response.status
+            return _HealthProbeResult(
+                healthy=status == 200,
+                detail=f"HTTP {status}",
+            )
+    except urllib.error.HTTPError as exc:
+        return _HealthProbeResult(
+            healthy=False,
+            detail=f"HTTP {exc.code}",
+        )
+    except (OSError, TimeoutError, urllib.error.URLError) as exc:
+        return _HealthProbeResult(
+            healthy=False,
+            detail=f"{type(exc).__name__}: {exc}",
+        )
 
 
 def _child_environment(root: Path) -> Mapping[str, str]:
@@ -256,6 +291,7 @@ def _child_environment(root: Path) -> Mapping[str, str]:
     if existing:
         entries.extend(existing.split(os.pathsep))
     environment["PYTHONPATH"] = os.pathsep.join(dict.fromkeys(entries))
+    environment[LAUNCHER_MANAGED_ENV] = "1"
     return environment
 
 
@@ -303,31 +339,46 @@ def _wait_for_health(
     health_url: str,
     timeout_seconds: float,
     interval_seconds: float,
-    health_probe: Callable[[str], bool],
+    health_probe: Callable[[str], bool] | None,
     sleep: Callable[[float], None],
     monotonic: Callable[[], float],
     shutdown_requested: Callable[[], bool],
-) -> tuple[HealthOutcome, str | None]:
+) -> tuple[HealthOutcome, str | None, str | None]:
     deadline = monotonic() + max(0.0, timeout_seconds)
     interval = max(0.01, interval_seconds)
+    last_diagnostic: str | None = None
     while True:
         if shutdown_requested():
-            return "shutdown", None
+            return "shutdown", None, last_diagnostic
         detail = _child_exit(worker, api)
         if detail is not None:
-            return "child-exit", detail
-        try:
-            healthy = health_probe(health_url)
-        except Exception:  # noqa: BLE001 - HTTP failures are retried until deadline
-            healthy = False
-        if healthy:
-            detail = _child_exit(worker, api)
-            if detail is not None:
-                return "child-exit", detail
-            return "healthy", None
+            return "child-exit", detail, last_diagnostic
         remaining = deadline - monotonic()
         if remaining <= 0:
-            return "timeout", None
+            return "timeout", None, last_diagnostic
+        if health_probe is None:
+            probe_result = _default_health_probe(health_url, remaining)
+        else:
+            try:
+                probe_result = _HealthProbeResult(
+                    healthy=health_probe(health_url),
+                )
+            except Exception as exc:  # noqa: BLE001 - retry until deadline
+                probe_result = _HealthProbeResult(
+                    healthy=False,
+                    detail=f"{type(exc).__name__}: {exc}",
+                )
+        if probe_result.detail:
+            last_diagnostic = probe_result.detail
+
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return "timeout", None, last_diagnostic
+        if probe_result.healthy:
+            detail = _child_exit(worker, api)
+            if detail is not None:
+                return "child-exit", detail, last_diagnostic
+            return "healthy", None, last_diagnostic
         sleep(min(interval, remaining))
 
 
@@ -336,12 +387,12 @@ def _stop_process(
     process: _LauncherProcess | None,
     *,
     timeout_seconds: float,
-) -> None:
+) -> bool:
     if process is None:
-        return
+        return True
     try:
         if process.poll() is not None:
-            return
+            return True
     except OSError:
         pass
 
@@ -365,7 +416,7 @@ def _stop_process(
     if signal_sent:
         try:
             process.wait(timeout=max(0.0, timeout_seconds))
-            return
+            return _process_has_exited(name, process)
         except subprocess.TimeoutExpired:
             print(f"{name} did not stop within {timeout_seconds:g} seconds.")
         except (OSError, ValueError) as exc:
@@ -377,6 +428,21 @@ def _stop_process(
         print(f"Warning: could not kill {name}: {exc}")
     with contextlib.suppress(OSError, ValueError, subprocess.TimeoutExpired):
         process.wait(timeout=1.0)
+    return _process_has_exited(name, process)
+
+
+def _process_has_exited(
+    name: str,
+    process: _LauncherProcess,
+) -> bool:
+    try:
+        if process.poll() is not None:
+            return True
+    except OSError as exc:
+        print(f"Warning: could not verify {name} process state: {exc}")
+        return False
+    print(f"Error: {name} process is still running.")
+    return False
 
 
 if __name__ == "__main__":
