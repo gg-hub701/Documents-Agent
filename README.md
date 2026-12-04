@@ -63,6 +63,8 @@ docs/                    设计规格与实施记录
 | `DOC_AGENT_DB_PATH` | `app.db` | 数据库相对路径，必须位于数据根目录内 |
 | `DOC_AGENT_API_HOST` | `127.0.0.1` | API 监听地址 |
 | `DOC_AGENT_API_PORT` | `8000` | API 监听端口 |
+| `DOC_AGENT_FRONTEND_DIST` | `frontend/dist` | 前端构建产物的相对路径 |
+| `DOC_AGENT_ALLOWED_ORIGINS` | `http://127.0.0.1:5173` | 允许发起状态变更请求的前端 Origin |
 | `LOG_LEVEL` | `INFO` | `DEBUG`、`INFO`、`WARNING`、`ERROR` 或 `CRITICAL` |
 | `MODEL_BASE_URL` | 空 | OpenAI 兼容接口地址，例如 `https://example.com/v1`；外部地址必须使用 HTTPS，明文 HTTP 仅允许本机回环地址 |
 | `MODEL_API_KEY` | 空 | 模型密钥，只从环境变量读取，不写入源码或日志 |
@@ -96,9 +98,10 @@ uv run alembic upgrade head
 
 ## 本地开发
 
-启动 API：
+启动 API。开发时需要允许 Vite 前端 Origin，否则状态变更请求会被拒绝：
 
 ```powershell
+$env:DOC_AGENT_ALLOWED_ORIGINS = "http://127.0.0.1:5173"
 uv run uvicorn app.api.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
