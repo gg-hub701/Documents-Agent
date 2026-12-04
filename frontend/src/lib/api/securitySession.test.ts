@@ -34,4 +34,30 @@ describe('initializeSecuritySession', () => {
       SecuritySessionError,
     );
   });
+
+  it('throws a stable error when health JSON is malformed', async () => {
+    const fetcher = vi.fn().mockResolvedValue(
+      new Response('', {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    await expect(initializeSecuritySession(fetcher)).rejects.toBeInstanceOf(
+      SecuritySessionError,
+    );
+  });
+
+  it('throws a stable error when health payload is not an object', async () => {
+    const fetcher = vi.fn().mockResolvedValue(
+      new Response('null', {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    await expect(initializeSecuritySession(fetcher)).rejects.toBeInstanceOf(
+      SecuritySessionError,
+    );
+  });
 });

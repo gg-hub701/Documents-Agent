@@ -22,8 +22,18 @@ export async function initializeSecuritySession(
       `本地服务健康检查失败 (${response.status})`,
     );
   }
-  const body = (await response.json()) as { status?: string };
-  if (body.status !== 'ok') {
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw new SecuritySessionError('本地服务健康检查响应无效');
+  }
+  if (
+    typeof body !== 'object' ||
+    body === null ||
+    !('status' in body) ||
+    body.status !== 'ok'
+  ) {
     throw new SecuritySessionError('本地服务未处于可用状态');
   }
 }

@@ -105,10 +105,10 @@ $env:DOC_AGENT_ALLOWED_ORIGINS = "http://127.0.0.1:5173"
 uv run uvicorn app.api.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-启动前端：
+启动前端。开发服务器必须使用与允许 Origin 一致的本机地址：
 
 ```powershell
-pnpm --dir frontend dev
+pnpm --dir frontend dev --host 127.0.0.1
 ```
 
 常用地址：
