@@ -216,11 +216,14 @@ def test_windows_timeout_cleanup_rejects_nonzero_taskkill_result(
     assert kills == ["killed"]
 
 
-def test_managed_timeout_cleanup_only_terminates_owned_process_tree(
+def test_managed_timeout_terminates_only_new_office_pid_outside_tree(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     events: list[str] = []
+    snapshot_scripts: list[str] = []
+    taskkill_calls: list[list[str]] = []
+    snapshots = iter(("100|50\n", "100|50\n200|1264\n"))
 
     class Process:
         pid = 4322
@@ -243,29 +246,37 @@ def test_managed_timeout_cleanup_only_terminates_owned_process_tree(
     def fake_which(_name: str) -> str:
         return "pwsh.exe"
 
+    def fake_run(
+        command: list[str],
+        **_kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        if command[0] == "taskkill":
+            taskkill_calls.append(command)
+            return subprocess.CompletedProcess(command, 0)
+        snapshot_scripts.append(command[-1])
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout=next(snapshots),
+            stderr="",
+        )
+
     def fake_popen(
         *_args: object,
         **_kwargs: object,
     ) -> Process:
         return process
 
-    def record_owned_tree(_process: object) -> None:
-        events.append("owned-tree")
-
     def record_blanket_sweep(_application: str) -> None:
         events.append("blanket-office-sweep")
 
     monkeypatch.setenv("DOC_AGENT_LAUNCHER_MANAGED", "1")
     monkeypatch.setattr(gate_module.shutil, "which", fake_which)
+    monkeypatch.setattr(gate_module.subprocess, "run", fake_run)
     monkeypatch.setattr(
         gate_module.subprocess,
         "Popen",
         fake_popen,
-    )
-    monkeypatch.setattr(
-        gate_module,
-        "_terminate_process_tree",
-        record_owned_tree,
     )
     monkeypatch.setattr(
         gate_module,
@@ -286,7 +297,13 @@ def test_managed_timeout_cleanup_only_terminates_owned_process_tree(
             1,
         )
 
-    assert events == ["owned-tree"]
+    assert len(snapshot_scripts) == 2
+    assert "WPS.EXE" in snapshot_scripts[0]
+    assert "EXCEL.EXE" in snapshot_scripts[0]
+    assert ["taskkill", "/PID", "4322", "/T", "/F"] in taskkill_calls
+    assert ["taskkill", "/PID", "200", "/T", "/F"] in taskkill_calls
+    assert ["taskkill", "/PID", "100", "/T", "/F"] not in taskkill_calls
+    assert "blanket-office-sweep" not in events
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell process test")

@@ -1,12 +1,15 @@
 # pyright: basic
 
+import logging
 from pathlib import Path
 
+import pytest
 from alembic import command
 from alembic.config import Config
 from app.api.main import create_app
 from app.api.schemas.common import OfficeHealth
 from app.api.security import SESSION_COOKIE, LocalSecurityPolicy
+from app.infrastructure.observability import JsonFormatter
 from app.settings import AppSettings
 from fastapi.testclient import TestClient
 from starlette.requests import Request
@@ -120,6 +123,59 @@ def test_unhandled_error_is_finalized_with_security_headers_and_request_id(
     assert response.headers["Cache-Control"] == "no-store"
 
 
+def test_unhandled_error_logs_one_redacted_traceback(
+    tmp_path: Path,
+) -> None:
+    app = secure_app(tmp_path)
+
+    @app.get("/__test_traceback_logging")
+    def raise_traceback_error() -> None:
+        raise RuntimeError("Bearer top-secret-token")
+
+    records: list[logging.LogRecord] = []
+
+    class CaptureHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    request_logger = logging.getLogger("doc_agent.request")
+    handler = CaptureHandler()
+    request_logger.addHandler(handler)
+    previous_level = request_logger.level
+    previous_disabled = request_logger.disabled
+    previous_disable = logging.root.manager.disable
+    request_logger.setLevel(logging.ERROR)
+    request_logger.disabled = False
+    logging.disable(logging.NOTSET)
+    try:
+        with TestClient(
+            app,
+            base_url=LOCAL_ORIGIN,
+            raise_server_exceptions=False,
+        ) as client:
+            response = client.get("/__test_traceback_logging")
+    finally:
+        request_logger.setLevel(previous_level)
+        request_logger.disabled = previous_disabled
+        logging.disable(previous_disable)
+        request_logger.removeHandler(handler)
+
+    assert response.status_code == 500
+    failure_records = [
+        record
+        for record in records
+        if getattr(record, "event", None) == "http.request.failed"
+    ]
+    assert len(failure_records) == 1
+    payload = JsonFormatter().format(failure_records[0])
+    assert '"traceback":' in payload
+    traceback = payload.split('"traceback":', 1)[1]
+    assert "Traceback (most recent call last)" in traceback
+    assert "RuntimeError" in traceback
+    assert "top-secret-token" not in traceback
+    assert "<redacted>" in traceback
+
+
 def test_non_ascii_cookie_value_fails_closed() -> None:
     request = Request(
         {
@@ -202,6 +258,19 @@ def test_bare_loopback_host_is_rejected_for_non_default_port() -> None:
     )
 
     assert policy.host_is_allowed("localhost") is False
+
+
+@pytest.mark.parametrize("host", ["localhost:", "127.0.0.1:", "[::1]:"])
+def test_loopback_host_with_explicit_empty_port_is_rejected(
+    host: str,
+) -> None:
+    policy = LocalSecurityPolicy(
+        api_port=80,
+        allowed_origins=frozenset(),
+        session_token="session-token",
+    )
+
+    assert policy.host_is_allowed(host) is False
 
 
 def test_mutating_request_requires_origin_cookie_and_header(tmp_path: Path) -> None:

@@ -164,6 +164,7 @@ async def _request_id_middleware(
                 "http.request.failed",
                 level=logging.ERROR,
                 logger_name="doc_agent.request",
+                exc_info=True,
                 method=request.method,
                 route=route,
                 duration_ms=round((time.perf_counter() - started) * 1000),

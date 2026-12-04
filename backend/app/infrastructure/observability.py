@@ -107,6 +107,7 @@ def log_event(
     *,
     level: int = logging.INFO,
     logger_name: str = "doc_agent",
+    exc_info: bool = False,
     **fields: object,
 ) -> None:
     context = current_log_context()
@@ -117,7 +118,12 @@ def log_event(
     for key in _CONTEXT_KEYS:
         if key in context:
             extra[key] = context[key]
-    logging.getLogger(logger_name).log(level, event, extra=extra)
+    logging.getLogger(logger_name).log(
+        level,
+        event,
+        exc_info=exc_info,
+        extra=extra,
+    )
 
 
 class JsonFormatter(logging.Formatter):
@@ -139,6 +145,8 @@ class JsonFormatter(logging.Formatter):
             redacted_fields = redact_for_logging(cast(dict[object, object], fields))
             if isinstance(redacted_fields, dict):
                 payload.update(cast(dict[str, object], redacted_fields))
+        if record.exc_info is not None:
+            payload["traceback"] = self.formatException(record.exc_info)
         redacted = redact_for_logging(payload)
         return json.dumps(redacted, ensure_ascii=False, default=str, separators=(",", ":"))
 

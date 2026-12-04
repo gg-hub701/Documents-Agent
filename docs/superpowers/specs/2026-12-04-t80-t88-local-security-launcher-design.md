@@ -239,6 +239,9 @@ Worker 不托管 HTTP，不修改安全设置，不共享 API 进程内存状态
 - 用户 Ctrl+C：先向 Worker 发送优雅停止信号，等待超时后强制终止。
 - Worker 停止后向 API 发送优雅停止信号，等待超时后强制终止。
 - Worker 和 API 的强制终止使用各自 PID 的进程树终止，覆盖其拥有的 Office/PowerShell 后代。
+- Office COM 可能由 `svchost.exe` 托管，因此 Launcher 管理的 Office 清理不能只依赖 PowerShell 进程树。
+- 每次受管 COM 操作开始前记录当前自动化 Office PID；超时或失败后只终止相对基线新增的自动化 PID 根节点及其后代。
+- 受管路径的 Office 进程发现覆盖 Microsoft Office 和 WPS 自动化映像，且发现失败时在启动 COM 前失败关闭。
 - Launcher 管理的路径不得按 Word、Excel、PowerPoint 可执行文件名扫描并终止其他自动化会话。
 
 Worker 和 API 的顺序清理共用同一个硬截止时间，不允许退出过程无限挂起。
@@ -306,6 +309,7 @@ FastAPI 在注册全部 `/api/v1`、`/health` 和 OpenAPI 路由后挂载前端�
 | 健康超时 | 显示可诊断错误并清理全部子进程 |
 | 正常退出 | 先停 Worker 后停 API，并在统一截止时间内处理拥有的进程树 |
 | 强制退出 | 对 Worker/API 使用 `/T` 进程树终止，不扫描无关 Office 进程 |
+| Office 归属 | 托管在进程树外的新 Office PID 被终止，操作前已存在的自动化 PID 保留 |
 | 前端引用 | `index.html` 的每个同源脚本、样式和 module preload 都存在 |
 | 缺失前端构建 | 启动前失败并给出 `pnpm --dir frontend build` 提示 |
 | 静态首页 | `/` 返回 index |
@@ -341,7 +345,7 @@ Windows 启动器真实 smoke test 作为独立 Windows 任务执行，不纳入
 
 - [x] `uv run ruff check .` 通过。
 - [x] `uv run pyright backend app scripts` 零错误。
-- [ ] `uv run pytest backend/tests` 全绿。
+- [x] `uv run pytest backend/tests` 全绿。
 - [x] `uv run alembic check` 无差异。
 - [x] `pnpm --dir frontend lint` 通过。
 - [x] `pnpm --dir frontend typecheck` 通过。
@@ -357,6 +361,6 @@ Windows 启动器真实 smoke test 作为独立 Windows 任务执行，不纳入
 - Windows 的 Cookie 和回环 Host 行为以 Chromium/Edge 为主；不使用 Secure Cookie 是本地 HTTP 的明确取舍。
 - `localhost` 可能解析到 IPv4 或 IPv6，安全层同时接受 `127.0.0.1`、`localhost` 和 `::1`。
 - 如果用户通过其他端口访问前端，必须把该 Origin 加入显式白名单，避免任意本机网页借用 Cookie。
-- Launcher 只终止由 Worker/API 进程树拥有的 Office/PowerShell 后代，不按可执行文件名扫描无关自动化进程。
+- Launcher 只终止 Worker/API 进程树后代，以及相对每次 COM 操作基线新增的自动化 Office PID，不按可执行文件名扫描无关自动化进程。
 - 静态前端构建缺失被视为交付配置错误；开发模式继续使用 Vite，不依赖 FastAPI 静态托管。
 - 交互式 `cmd.exe` 宿主在 Ctrl+C 后可能显示 `Terminate batch job (Y/N)?`；Launcher 的 Worker/API 清理已经完成，批处理宿主的提示作为 Windows UX 残余限制记录。

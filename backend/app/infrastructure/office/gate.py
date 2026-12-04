@@ -212,6 +212,120 @@ _OFFICE_IMAGES: dict[OfficeApplication, str] = {
     "powerpoint": "POWERPNT.EXE",
 }
 
+_AUTOMATION_PROCESS_SCRIPT = r"""
+$names = @(
+    'WINWORD.EXE',
+    'EXCEL.EXE',
+    'POWERPNT.EXE',
+    'WPS.EXE',
+    'ET.EXE',
+    'WPP.EXE'
+)
+Get-CimInstance Win32_Process | Where-Object {
+    $names -contains $_.Name -and
+    $_.CommandLine -and (
+        $_.CommandLine -like '*/automation*' -or
+        $_.CommandLine -like '*-Embedding*'
+    )
+} | ForEach-Object {
+    "$($_.ProcessId)|$($_.ParentProcessId)"
+}
+"""
+
+
+def _automation_process_snapshot() -> dict[int, int | None]:
+    if sys.platform != "win32":
+        return {}
+    executable = (
+        shutil.which("pwsh")
+        or shutil.which("powershell.exe")
+        or shutil.which("powershell")
+    )
+    if executable is None:
+        raise OfficeCleanupError(
+            "PowerShell is required for Office ownership discovery",
+        )
+    try:
+        result = subprocess.run(
+            [
+                executable,
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                _AUTOMATION_PROCESS_SCRIPT,
+            ],
+            capture_output=True,
+            check=False,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=OFFICE_CLEANUP_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise OfficeCleanupError(
+            "Office ownership discovery timed out",
+        ) from exc
+    except OSError as exc:
+        raise OfficeCleanupError(
+            f"Office ownership discovery failed: {exc}",
+        ) from exc
+    if result.returncode != 0:
+        raise OfficeCleanupError(
+            "Office ownership discovery exited with code "
+            f"{result.returncode}",
+        )
+    snapshot: dict[int, int | None] = {}
+    for row in result.stdout.splitlines():
+        process_id_text, separator, parent_id_text = row.strip().partition("|")
+        if not separator:
+            continue
+        try:
+            process_id = int(process_id_text)
+            parent_id = int(parent_id_text) if parent_id_text else None
+        except ValueError:
+            continue
+        snapshot[process_id] = parent_id
+    return snapshot
+
+
+def _terminate_new_automation_processes(
+    baseline: dict[int, int | None],
+) -> None:
+    current = _automation_process_snapshot()
+    owned = {
+        process_id: parent_id
+        for process_id, parent_id in current.items()
+        if process_id not in baseline
+    }
+    roots = sorted(
+        process_id
+        for process_id, parent_id in owned.items()
+        if parent_id not in owned
+    )
+    failures: list[str] = []
+    for process_id in roots:
+        try:
+            result = subprocess.run(
+                ["taskkill", "/PID", str(process_id), "/T", "/F"],
+                capture_output=True,
+                check=False,
+                timeout=OFFICE_CLEANUP_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            failures.append(f"PID {process_id} termination timed out")
+        except OSError as exc:
+            failures.append(f"PID {process_id} termination failed: {exc}")
+        else:
+            if result.returncode != 0:
+                failures.append(
+                    f"PID {process_id} termination exited with code "
+                    f"{result.returncode}",
+                )
+    if failures:
+        raise OfficeCleanupError(
+            "Owned Office process cleanup failed: " + "; ".join(failures),
+        )
+
 
 def _office_process_ids(application: OfficeApplication) -> set[int]:
     if sys.platform != "win32":
@@ -338,6 +452,16 @@ class PowerShellComRunner:
                 "DOC_AGENT_COM_OPERATION": operation,
             },
         )
+        launcher_managed = os.environ.get(LAUNCHER_MANAGED_ENV) == "1"
+        ownership_baseline: dict[int, int | None] | None = None
+        if launcher_managed:
+            try:
+                ownership_baseline = _automation_process_snapshot()
+            except OfficeCleanupError as exc:
+                raise OfficeUnavailableError(
+                    "OFFICE_OWNERSHIP_UNAVAILABLE",
+                    "Managed Office process ownership could not be established",
+                ) from exc
         creation_flags = (
             subprocess.CREATE_NEW_PROCESS_GROUP
             if sys.platform == "win32"
@@ -365,7 +489,9 @@ class PowerShellComRunner:
             stdout, stderr = process.communicate(timeout=timeout_seconds)
         except subprocess.TimeoutExpired as exc:
             _terminate_process_tree(process)
-            if os.environ.get(LAUNCHER_MANAGED_ENV) != "1":
+            if ownership_baseline is not None:
+                _terminate_new_automation_processes(ownership_baseline)
+            else:
                 _terminate_office_automation_processes(application)
             try:
                 process.communicate(timeout=5)
@@ -379,6 +505,8 @@ class PowerShellComRunner:
                 f"Office {application} operation exceeded {timeout_seconds} seconds",
             ) from exc
         if process.returncode != 0:
+            if ownership_baseline is not None:
+                _terminate_new_automation_processes(ownership_baseline)
             del stdout
             detail = (stderr or "")[-_MAX_CAPTURE_CHARS:].strip()
             raise OfficeComError(

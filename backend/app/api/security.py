@@ -40,6 +40,8 @@ class LocalSecurityPolicy:
             port = parsed.port
         except ValueError:
             return False
+        if parsed.netloc.endswith(":"):
+            return False
         effective_port = 80 if port is None else port
         return (
             parsed.hostname in LOOPBACK_HOSTS
