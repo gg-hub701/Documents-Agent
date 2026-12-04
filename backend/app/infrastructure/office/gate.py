@@ -241,6 +241,11 @@ def _terminate_office_automation_processes(
             )
 
 
+def cleanup_office_automation_processes() -> None:
+    for application in _OFFICE_IMAGES:
+        _terminate_office_automation_processes(application)
+
+
 class PowerShellComRunner:
     """Execute a bounded PowerShell COM script in a dedicated process."""
 

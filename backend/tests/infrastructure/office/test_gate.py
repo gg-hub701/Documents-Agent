@@ -233,6 +233,21 @@ def test_office_process_snapshot_only_tracks_automation_instances(
     assert "EXCEL.EXE" in script
 
 
+def test_cleanup_covers_all_office_automation_applications(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(
+        gate_module,
+        "_terminate_office_automation_processes",
+        calls.append,
+    )
+
+    gate_module.cleanup_office_automation_processes()
+
+    assert calls == ["word", "excel", "powerpoint"]
+
+
 @pytest.mark.skipif(
     sys.platform != "win32" or detect_office_status().status != "available",
     reason="requires Windows with Microsoft Excel",
