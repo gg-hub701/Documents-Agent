@@ -145,7 +145,7 @@ class JsonFormatter(logging.Formatter):
             redacted_fields = redact_for_logging(cast(dict[object, object], fields))
             if isinstance(redacted_fields, dict):
                 payload.update(cast(dict[str, object], redacted_fields))
-        if record.exc_info is not None:
+        if isinstance(record.exc_info, tuple):
             payload["traceback"] = self.formatException(record.exc_info)
         redacted = redact_for_logging(payload)
         return json.dumps(redacted, ensure_ascii=False, default=str, separators=(",", ":"))
