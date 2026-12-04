@@ -53,7 +53,13 @@ def _allowed_origins(raw: str) -> tuple[str, ...]:
     origins: list[str] = []
     for item in raw.split(","):
         candidate = item.strip()
-        parsed = urlsplit(candidate)
+        try:
+            parsed = urlsplit(candidate)
+            port = parsed.port
+        except ValueError as exc:
+            raise ConfigurationError(
+                "DOC_AGENT_ALLOWED_ORIGINS 包含无效 Origin"
+            ) from exc
         if (
             parsed.scheme not in {"http", "https"}
             or parsed.hostname is None
@@ -62,6 +68,7 @@ def _allowed_origins(raw: str) -> tuple[str, ...]:
             or parsed.fragment
             or parsed.username is not None
             or parsed.password is not None
+            or (port is None and parsed.netloc.endswith(":"))
         ):
             raise ConfigurationError("DOC_AGENT_ALLOWED_ORIGINS 包含无效 Origin")
         if parsed.scheme == "http" and parsed.hostname not in {
@@ -70,7 +77,7 @@ def _allowed_origins(raw: str) -> tuple[str, ...]:
             "::1",
         }:
             raise ConfigurationError("明文 HTTP Origin 只允许回环地址")
-        origins.append(candidate.rstrip("/"))
+        origins.append(candidate.removesuffix("/"))
     return tuple(dict.fromkeys(origins))
 
 

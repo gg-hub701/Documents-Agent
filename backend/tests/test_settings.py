@@ -104,3 +104,33 @@ def test_settings_reject_allowed_origin_with_path(tmp_path: Path) -> None:
             env={"DOC_AGENT_ALLOWED_ORIGINS": "http://127.0.0.1:5173/tasks"},
             cwd=tmp_path,
         )
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://127.0.0.1:not-a-port",
+        "http://127.0.0.1:65536",
+    ],
+)
+def test_settings_reject_allowed_origin_with_invalid_port(
+    tmp_path: Path,
+    origin: str,
+) -> None:
+    with pytest.raises(ConfigurationError):
+        AppSettings.from_env(
+            env={"DOC_AGENT_ALLOWED_ORIGINS": origin},
+            cwd=tmp_path,
+        )
+
+
+def test_settings_reject_frontend_dist_outside_working_directory(
+    tmp_path: Path,
+) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-frontend-dist"
+
+    with pytest.raises(PathForbiddenError):
+        AppSettings.from_env(
+            env={"DOC_AGENT_FRONTEND_DIST": str(outside)},
+            cwd=tmp_path,
+        )

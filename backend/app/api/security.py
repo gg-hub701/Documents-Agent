@@ -18,6 +18,10 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
+def _normalize_origin(origin: str) -> str:
+    return origin.removesuffix("/")
+
+
 def create_session_token() -> str:
     return secrets.token_urlsafe(32)
 
@@ -50,16 +54,23 @@ class LocalSecurityPolicy:
         origin = request.headers.get("origin")
         if not origin:
             return False
-        candidate = origin.rstrip("/")
-        same_origin = f"{request.url.scheme}://{request.url.netloc}".rstrip("/")
+        candidate = _normalize_origin(origin)
+        same_origin = _normalize_origin(
+            f"{request.url.scheme}://{request.url.netloc}",
+        )
         allowed_origins = {
-            allowed.rstrip("/") for allowed in self.allowed_origins
+            _normalize_origin(allowed) for allowed in self.allowed_origins
         }
         return candidate == same_origin or candidate in allowed_origins
 
     def cookie_is_valid(self, request: Request) -> bool:
         value = request.cookies.get(SESSION_COOKIE, "")
-        return secrets.compare_digest(value, self.session_token)
+        try:
+            provided = value.encode("utf-8")
+            expected = self.session_token.encode("utf-8")
+        except UnicodeError:
+            return False
+        return secrets.compare_digest(provided, expected)
 
 
 def apply_security_headers(response: Response) -> None:
@@ -87,6 +98,30 @@ class LocalSecurityMiddleware(BaseHTTPMiddleware):
         super().__init__(app)
         self._policy = policy
 
+    def _finalize_response(
+        self,
+        request: Request,
+        response: Response,
+        *,
+        issue_cookie: bool,
+    ) -> Response:
+        apply_security_headers(response)
+        if request.url.path == "/health" or request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        if (
+            issue_cookie
+            and request.method in SAFE_METHODS
+            and not self._policy.cookie_is_valid(request)
+        ):
+            response.set_cookie(
+                SESSION_COOKIE,
+                self._policy.session_token,
+                httponly=True,
+                samesite="strict",
+                path="/",
+            )
+        return response
+
     async def dispatch(
         self,
         request: Request,
@@ -99,8 +134,11 @@ class LocalSecurityMiddleware(BaseHTTPMiddleware):
                 code=ErrorCode.LOCAL_ACCESS_FORBIDDEN,
                 message="仅允许本机访问",
             )
-            apply_security_headers(response)
-            return response
+            return self._finalize_response(
+                request,
+                response,
+                issue_cookie=False,
+            )
         if request.method in STATE_CHANGING_METHODS and (
             not self._policy.origin_is_allowed(request)
             or not self._policy.cookie_is_valid(request)
@@ -112,20 +150,14 @@ class LocalSecurityMiddleware(BaseHTTPMiddleware):
                 code=ErrorCode.LOCAL_ACCESS_FORBIDDEN,
                 message="请求缺少本地保护凭据",
             )
-            apply_security_headers(response)
-            return response
-        response = await call_next(request)
-        apply_security_headers(response)
-        if request.url.path == "/health" or request.url.path.startswith("/api/"):
-            response.headers["Cache-Control"] = "no-store"
-        if request.method in SAFE_METHODS and not self._policy.cookie_is_valid(
-            request
-        ):
-            response.set_cookie(
-                SESSION_COOKIE,
-                self._policy.session_token,
-                httponly=True,
-                samesite="strict",
-                path="/",
+            return self._finalize_response(
+                request,
+                response,
+                issue_cookie=False,
             )
-        return response
+        response = await call_next(request)
+        return self._finalize_response(
+            request,
+            response,
+            issue_cookie=True,
+        )
