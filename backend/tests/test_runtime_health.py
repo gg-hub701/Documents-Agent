@@ -40,6 +40,7 @@ def test_health_reports_configuration_and_office_dependency(
             status="available",
             detail="registry",
         ),
+        enable_local_security=False,
     )
 
     with TestClient(app) as client:
@@ -61,6 +62,7 @@ def test_startup_rejects_database_without_migrations(tmp_path: Path) -> None:
     app = create_app(
         settings=settings,
         office_probe=lambda: OfficeHealth(status="unavailable", detail=None),
+        enable_local_security=False,
     )
 
     with pytest.raises(MigrationStateError), TestClient(app):

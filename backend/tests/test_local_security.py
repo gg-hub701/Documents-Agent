@@ -1,0 +1,139 @@
+# pyright: basic
+
+from pathlib import Path
+
+from alembic import command
+from alembic.config import Config
+from app.api.main import create_app
+from app.api.schemas.common import OfficeHealth
+from app.settings import AppSettings
+from fastapi.testclient import TestClient
+
+LOCAL_ORIGIN = "http://127.0.0.1:8000"
+DEV_ORIGIN = "http://127.0.0.1:5173"
+
+
+def secure_app(tmp_path: Path):
+    settings = AppSettings.from_env(
+        env={
+            "DOC_AGENT_DATA_DIR": str(tmp_path),
+            "DOC_AGENT_ALLOWED_ORIGINS": DEV_ORIGIN,
+        },
+        cwd=tmp_path,
+    )
+    config = Config("alembic.ini")
+    config.set_main_option("script_location", "backend/migrations")
+    config.set_main_option(
+        "sqlalchemy.url",
+        f"sqlite+pysqlite:///{settings.database_path.as_posix()}",
+    )
+    command.upgrade(config, "head")
+    return create_app(
+        settings=settings,
+        office_probe=lambda: OfficeHealth(status="unavailable", detail=None),
+    )
+
+
+def test_secure_get_bootstraps_strict_http_only_cookie(tmp_path: Path) -> None:
+    with TestClient(secure_app(tmp_path), base_url=LOCAL_ORIGIN) as client:
+        response = client.get("/health")
+
+    assert response.status_code == 200
+    cookie = response.headers["set-cookie"]
+    assert "doc_agent_session=" in cookie
+    assert "HttpOnly" in cookie
+    assert "samesite=strict" in cookie.lower()
+    assert "Secure" not in cookie
+
+
+def test_security_rejects_non_local_host(tmp_path: Path) -> None:
+    with TestClient(secure_app(tmp_path), base_url=LOCAL_ORIGIN) as client:
+        response = client.get("/health", headers={"Host": "evil.example"})
+
+    assert response.status_code == 403
+    assert response.json()["code"] == "LOCAL_ACCESS_FORBIDDEN"
+    assert response.headers["X-Request-ID"]
+    assert response.headers["Content-Security-Policy"]
+
+
+def test_security_rejects_wrong_port_and_malformed_host(tmp_path: Path) -> None:
+    with TestClient(secure_app(tmp_path), base_url=LOCAL_ORIGIN) as client:
+        wrong_port = client.get(
+            "/health",
+            headers={"Host": "127.0.0.1:8001"},
+        )
+        malformed = client.get("/health", headers={"Host": "["})
+
+    assert wrong_port.status_code == 403
+    assert malformed.status_code == 403
+    assert malformed.json()["code"] == "LOCAL_ACCESS_FORBIDDEN"
+
+
+def test_mutating_request_requires_origin_cookie_and_header(tmp_path: Path) -> None:
+    with TestClient(secure_app(tmp_path), base_url=LOCAL_ORIGIN) as client:
+        assert client.get("/health").status_code == 200
+        client.cookies.clear()
+        missing_cookie = client.post(
+            "/api/v1/tasks",
+            json={"upload_ids": [], "instruction": "安全测试"},
+            headers={
+                "Origin": LOCAL_ORIGIN,
+                "X-Doc-Agent-Request": "1",
+            },
+        )
+        assert client.get("/health").status_code == 200
+        missing_header = client.post(
+            "/api/v1/tasks",
+            json={"upload_ids": [], "instruction": "安全测试"},
+            headers={"Origin": LOCAL_ORIGIN},
+        )
+        missing_origin = client.post(
+            "/api/v1/tasks",
+            json={"upload_ids": [], "instruction": "安全测试"},
+            headers={
+                "Origin": "",
+                "X-Doc-Agent-Request": "1",
+            },
+        )
+        bad_origin = client.post(
+            "/api/v1/tasks",
+            json={"upload_ids": [], "instruction": "安全测试"},
+            headers={
+                "Origin": "https://evil.example",
+                "X-Doc-Agent-Request": "1",
+            },
+        )
+
+    assert missing_cookie.status_code == 403
+    assert missing_header.status_code == 403
+    assert missing_origin.status_code == 403
+    assert bad_origin.status_code == 403
+
+
+def test_mutating_request_accepts_exact_allowed_origin(tmp_path: Path) -> None:
+    with TestClient(secure_app(tmp_path), base_url=LOCAL_ORIGIN) as client:
+        assert client.get("/health").status_code == 200
+        response = client.post(
+            "/api/v1/tasks",
+            json={"upload_ids": [], "instruction": "创建安全任务"},
+            headers={
+                "Origin": DEV_ORIGIN,
+                "X-Doc-Agent-Request": "1",
+            },
+        )
+
+    assert response.status_code == 202
+
+
+def test_security_headers_and_no_wildcard_cors(tmp_path: Path) -> None:
+    with TestClient(secure_app(tmp_path), base_url=LOCAL_ORIGIN) as client:
+        response = client.get("/health")
+
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["X-Frame-Options"] == "DENY"
+    assert response.headers["Referrer-Policy"] == "no-referrer"
+    assert "frame-ancestors 'none'" in response.headers[
+        "Content-Security-Policy"
+    ]
+    assert "access-control-allow-origin" not in response.headers
+    assert response.headers["Cache-Control"] == "no-store"
