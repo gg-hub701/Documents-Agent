@@ -4,6 +4,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from app.infrastructure.paths import PathForbiddenError, ensure_within
 
@@ -32,10 +33,62 @@ def _positive_int(
     return value
 
 
+def _port(source: Mapping[str, str], name: str, default: int) -> int:
+    value = _positive_int(source, name, default)
+    if value > 65535:
+        raise ConfigurationError(f"{name} 必须小于等于 65535")
+    return value
+
+
+def _loopback_host(raw: str) -> str:
+    host = raw.strip().lower()
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        raise ConfigurationError("DOC_AGENT_API_HOST 只允许回环地址")
+    return host
+
+
+def _allowed_origins(raw: str) -> tuple[str, ...]:
+    if not raw.strip():
+        return ()
+    origins: list[str] = []
+    for item in raw.split(","):
+        candidate = item.strip()
+        try:
+            parsed = urlsplit(candidate)
+            port = parsed.port
+        except ValueError as exc:
+            raise ConfigurationError(
+                "DOC_AGENT_ALLOWED_ORIGINS 包含无效 Origin"
+            ) from exc
+        if (
+            parsed.scheme not in {"http", "https"}
+            or parsed.hostname is None
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+            or parsed.username is not None
+            or parsed.password is not None
+            or (port is None and parsed.netloc.endswith(":"))
+        ):
+            raise ConfigurationError("DOC_AGENT_ALLOWED_ORIGINS 包含无效 Origin")
+        if parsed.scheme == "http" and parsed.hostname not in {
+            "127.0.0.1",
+            "localhost",
+            "::1",
+        }:
+            raise ConfigurationError("明文 HTTP Origin 只允许回环地址")
+        origins.append(candidate.removesuffix("/"))
+    return tuple(dict.fromkeys(origins))
+
+
 @dataclass(frozen=True, slots=True)
 class AppSettings:
     data_dir: Path
     database_path: Path
+    api_host: str
+    api_port: int
+    frontend_dist: Path
+    allowed_origins: tuple[str, ...]
     log_level: str
     office_render_timeout_seconds: int
     task_timeout_seconds: int
@@ -70,6 +123,11 @@ class AppSettings:
             database_path = data_dir / configured_database_path
         database_path = ensure_within(data_dir, database_path)
 
+        frontend_value = Path(source.get("DOC_AGENT_FRONTEND_DIST", "frontend/dist"))
+        if not frontend_value.is_absolute():
+            frontend_value = working_directory / frontend_value
+        frontend_dist = ensure_within(working_directory, frontend_value.resolve())
+
         log_level = source.get("LOG_LEVEL", "INFO").upper()
         if log_level not in _LOG_LEVELS:
             raise ConfigurationError("LOG_LEVEL 不是受支持的日志级别")
@@ -77,6 +135,12 @@ class AppSettings:
         settings = cls(
             data_dir=data_dir,
             database_path=database_path,
+            api_host=_loopback_host(source.get("DOC_AGENT_API_HOST", "127.0.0.1")),
+            api_port=_port(source, "DOC_AGENT_API_PORT", 8000),
+            frontend_dist=frontend_dist,
+            allowed_origins=_allowed_origins(
+                source.get("DOC_AGENT_ALLOWED_ORIGINS", "")
+            ),
             log_level=log_level,
             office_render_timeout_seconds=_positive_int(
                 source,

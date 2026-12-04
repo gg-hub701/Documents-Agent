@@ -40,6 +40,7 @@ def _app(
         settings=settings,
         office_probe=lambda: OfficeHealth(status="available", detail=None),
         office_gate=office_gate,
+        enable_local_security=False,
     )
 
 

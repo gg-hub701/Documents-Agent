@@ -17,11 +17,13 @@ from alembic.config import Config
 ROOT = Path(__file__).resolve().parents[2]
 BACKEND_ROOT = ROOT / "backend"
 DATA_ROOT = ROOT / "tests" / ".artifacts" / "e2e-data"
+os.environ["DOC_AGENT_ALLOWED_ORIGINS"] = "http://127.0.0.1:15173"
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
+
 
 def main() -> None:
     from app.settings import AppSettings
@@ -33,6 +35,7 @@ def main() -> None:
     resolved.mkdir(parents=True)
 
     os.environ["DOC_AGENT_DATA_DIR"] = str(resolved)
+    os.environ["DOC_AGENT_API_PORT"] = os.environ.get("E2E_API_PORT", "18000")
     settings = AppSettings.from_env(cwd=ROOT)
 
     config = Config(str(ROOT / "alembic.ini"))

@@ -77,6 +77,61 @@ test('rejects a malformed DOCX before task creation', async ({ page }) => {
   await expect(dialog.getByText('将带入')).toHaveCount(0);
 });
 
+test('deletes an unconsumed upload through the protected browser flow', async ({
+  page,
+}) => {
+  const fixtureName = 'txt-minimal-v02.txt';
+  await page.goto('/tasks');
+
+  const uploadResponsePromise = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === '/api/v1/uploads' &&
+      response.request().method() === 'POST' &&
+      response.status() === 201,
+  );
+  await page.getByTestId('file-upload-input').setInputFiles(
+    path.join(SAMPLE_DIR, fixtureName),
+  );
+  const uploadResponse = await uploadResponsePromise;
+  const upload = (await uploadResponse.json()) as {
+    upload_id: string;
+    status: string;
+  };
+  expect(upload.status).toBe('validated');
+
+  const uploadRow = page
+    .getByRole('listitem')
+    .filter({ hasText: fixtureName })
+    .filter({ hasText: '预检通过' });
+  await expect(uploadRow).toBeVisible();
+
+  const deleteRequestPromise = page.waitForRequest(
+    (request) =>
+      new URL(request.url()).pathname ===
+        `/api/v1/uploads/${upload.upload_id}` &&
+      request.method() === 'DELETE',
+  );
+  const deleteResponsePromise = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname ===
+        `/api/v1/uploads/${upload.upload_id}` &&
+      response.request().method() === 'DELETE',
+  );
+  await page.getByRole('button', { name: `移除 ${fixtureName}` }).click();
+
+  const deleteRequest = await deleteRequestPromise;
+  const deleteResponse = await deleteResponsePromise;
+  expect(deleteRequest.headers()['x-doc-agent-request']).toBe('1');
+  expect(deleteResponse.status()).toBe(204);
+  await expect(uploadRow).toHaveCount(0);
+
+  const missing = await page.request.get(
+    `/api/v1/uploads/${upload.upload_id}`,
+  );
+  expect(missing.status()).toBe(404);
+  expect(await missing.json()).toMatchObject({ code: 'UPLOAD_NOT_FOUND' });
+});
+
 test('T25 runs TXT and CSV read through SSE to answer and previews', async ({
   page,
 }) => {

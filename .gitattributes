@@ -1,2 +1,5 @@
 data/fixture/** text eol=lf
 data/fixture/samples/** -text
+data/fixture/templates/*.docx binary
+data/fixture/templates/*.xlsx binary
+data/fixture/templates/*.pptx binary
