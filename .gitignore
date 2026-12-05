@@ -17,3 +17,4 @@ data/*
 
 # 本地运行数据（DOC_AGENT_DATA_DIR 指向的临时目录）
 .local-data/
+.demo-data/

@@ -8,7 +8,7 @@ import shutil
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import and_, func, or_, select
@@ -22,7 +22,13 @@ from app.api.schemas.tasks import (
     ArtifactSummary,
     CreateTaskRequest,
     CreateTurnRequest,
+    DependencyState,
     EventPreview,
+    FileRole,
+    JobInputRef,
+    JobStatus,
+    JobSummary,
+    JobType,
     MessageRole,
     MessageSummary,
     ResultGroupSummary,
@@ -37,6 +43,7 @@ from app.application.events import append_event
 from app.infrastructure.db.models.artifact import Artifact, ResultGroup
 from app.infrastructure.db.models.event import ExecutionEvent
 from app.infrastructure.db.models.idempotency import IdempotencyKey
+from app.infrastructure.db.models.job import Job, JobDependency, JobInput
 from app.infrastructure.db.models.task import Message, Task, TaskTurn
 from app.infrastructure.db.models.upload import Upload, UploadedFile
 from app.infrastructure.db.time import as_utc
@@ -46,6 +53,29 @@ from app.settings import AppSettings
 
 class TaskNotFoundError(LookupError):
     pass
+
+
+_JOB_STATUS_FALLBACK = {
+    "running": JobStatus.ANALYZING,
+    "ready": JobStatus.PLANNED,
+}
+
+
+def _coerce_job_status(value: str) -> JobStatus:
+    """把库里可能出现的过渡态收敛到契约枚举，避免详情接口 500。"""
+
+    try:
+        return JobStatus(value)
+    except ValueError:
+        return _JOB_STATUS_FALLBACK.get(value, JobStatus.PLANNED)
+
+
+def _blocked_reason(job: Job) -> str | None:
+    if job.status not in {"blocked", "failed"}:
+        return None
+    error = job.error_json or {}
+    message = error.get("message")
+    return str(message) if message else None
 
 
 class TaskInputUnavailableError(ValueError):
@@ -161,9 +191,7 @@ class TaskService:
                 task_kinds=[],
                 status=TurnStatus.QUEUED.value,
                 constraints_json={
-                    "output_hints": [
-                        hint.model_dump(mode="json") for hint in request.output_hints
-                    ]
+                    "output_hints": [hint.model_dump(mode="json") for hint in request.output_hints]
                 },
                 created_at=now,
             )
@@ -227,9 +255,7 @@ class TaskService:
         tasks = self._session.scalars(statement.limit(limit + 1)).all()
         has_more = len(tasks) > limit
         visible = tasks[:limit]
-        next_cursor = (
-            self._encode_cursor(visible[-1]) if has_more and visible else None
-        )
+        next_cursor = self._encode_cursor(visible[-1]) if has_more and visible else None
         return CursorPage[TaskSummary](
             items=[
                 TaskSummary(
@@ -272,12 +298,8 @@ class TaskService:
             if task.current_turn_id is not None
             else None
         )
-        if (
-            TaskStatus(task.status) in ACTIVE_TASK_STATUSES
-            or (
-                current_turn is not None
-                and TurnStatus(current_turn.status) in ACTIVE_TURN_STATUSES
-            )
+        if TaskStatus(task.status) in ACTIVE_TASK_STATUSES or (
+            current_turn is not None and TurnStatus(current_turn.status) in ACTIVE_TURN_STATUSES
         ):
             raise TaskNotReadyError("当前轮次尚未结束，不能创建新轮次")
         self._validate_base_refs(task_id, request)
@@ -294,9 +316,7 @@ class TaskService:
             task_kinds=[],
             status=TurnStatus.QUEUED.value,
             constraints_json={
-                "base_refs": [
-                    base_ref.model_dump(mode="json") for base_ref in request.base_refs
-                ]
+                "base_refs": [base_ref.model_dump(mode="json") for base_ref in request.base_refs]
             },
             created_at=now,
         )
@@ -377,6 +397,58 @@ class TaskService:
             .where(ResultGroup.task_id == str(task_id))
             .order_by(ResultGroup.created_at.asc(), ResultGroup.id.asc())
         ).all()
+        jobs = self._session.scalars(
+            select(Job)
+            .where(Job.task_id == str(task_id))
+            .order_by(Job.plan_index.asc(), Job.created_at.asc(), Job.id.asc())
+        ).all()
+        job_ids = [job.id for job in jobs]
+        inputs_by_job: dict[str, list[JobInput]] = {}
+        dependencies_by_job: dict[str, list[str]] = {}
+        if job_ids:
+            for job_input in self._session.scalars(
+                select(JobInput)
+                .where(JobInput.job_id.in_(job_ids))
+                .order_by(JobInput.ordinal.asc())
+            ):
+                inputs_by_job.setdefault(job_input.job_id, []).append(job_input)
+            for dependency in self._session.scalars(
+                select(JobDependency).where(JobDependency.job_id.in_(job_ids))
+            ):
+                dependencies_by_job.setdefault(dependency.job_id, []).append(
+                    dependency.depends_on_job_id
+                )
+        job_summaries = [
+            JobSummary(
+                job_id=UUID(job.id),
+                job_type=JobType(job.job_type),
+                goal=job.goal,
+                status=_coerce_job_status(job.status),
+                depends_on=[UUID(job_id) for job_id in dependencies_by_job.get(job.id, [])],
+                input_refs=[
+                    JobInputRef(
+                        kind=cast("Literal['upload', 'artifact']", row.input_kind),
+                        id=UUID(row.input_id),
+                        role=FileRole(row.role),
+                        ordinal=row.ordinal,
+                    )
+                    for row in inputs_by_job.get(job.id, [])
+                ],
+                target_format=(
+                    SupportedFormat(job.target_format) if job.target_format is not None else None
+                ),
+                dependency_state=DependencyState(job.dependency_state),
+                result_artifact_id=(
+                    UUID(job.result_artifact_id) if job.result_artifact_id is not None else None
+                ),
+                result_group_id=(
+                    UUID(job.result_group_id) if job.result_group_id is not None else None
+                ),
+                warnings=[str(code) for code in job.warning_codes_json],
+                blocked_reason=_blocked_reason(job),
+            )
+            for job in jobs
+        ]
         artifact_summaries = [
             ArtifactSummary(
                 artifact_id=UUID(artifact.id),
@@ -433,6 +505,7 @@ class TaskService:
                 for uploaded in uploaded_files
             ],
             artifacts=artifact_summaries,
+            jobs=job_summaries,
             result_groups=[
                 ResultGroupSummary(
                     result_group_id=UUID(group.id),
@@ -469,9 +542,7 @@ class TaskService:
         artifacts: Sequence[Artifact],
     ) -> list[str]:
         group_artifacts = {
-            artifact.id: artifact
-            for artifact in artifacts
-            if artifact.result_group_id == group.id
+            artifact.id: artifact for artifact in artifacts if artifact.result_group_id == group.id
         }
         ordered: list[str] = []
         manifest = cast(dict[str, object], group.manifest_json)
@@ -486,11 +557,7 @@ class TaskService:
             artifact_id = str(item.get("artifact_id", ""))
             if artifact_id in group_artifacts and artifact_id not in ordered:
                 ordered.append(artifact_id)
-        ordered.extend(
-            artifact_id
-            for artifact_id in group_artifacts
-            if artifact_id not in ordered
-        )
+        ordered.extend(artifact_id for artifact_id in group_artifacts if artifact_id not in ordered)
         return ordered
 
     def _move_upload_to_task(

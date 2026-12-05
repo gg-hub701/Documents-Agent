@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from app.api.schemas.tasks import JobStatus
 from app.infrastructure.db.models.artifact import Artifact, ResultGroup
 from app.infrastructure.db.models.job import Job, JobAttempt, JobInput, ToolInvocation
 from app.infrastructure.db.models.task import Message

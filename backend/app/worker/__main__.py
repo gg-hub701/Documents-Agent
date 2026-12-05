@@ -33,6 +33,10 @@ from app.infrastructure.model_gateway import (
     OpenAICompatGateway,
 )
 from app.infrastructure.observability import configure_logging
+from app.scheduling.capabilities import (
+    BE4CapabilityDirectory,
+    CapabilityDirectory,
+)
 from app.settings import AppSettings
 from app.tools import ToolJobExecutor, ToolRegistry, default_tool_registry
 from app.worker.executor import JobExecutor
@@ -50,6 +54,7 @@ class WorkerRuntime:
     engine: Engine
     settings: AppSettings
     executor: JobExecutor
+    capabilities: CapabilityDirectory
 
 
 def build_runtime(
@@ -60,11 +65,13 @@ def build_runtime(
     gateway: ModelGateway | None = None,
     executor: JobExecutor | None = None,
     registry: ToolRegistry | None = None,
+    capabilities: CapabilityDirectory | None = None,
 ) -> WorkerRuntime:
     """Assemble a runnable worker without touching process globals."""
 
     resolved_settings = settings or AppSettings.from_env()
     resolved_clock = clock or SystemClock()
+    resolved_capabilities: CapabilityDirectory = capabilities or BE4CapabilityDirectory.default()
     engine = create_engine_for_path(resolved_settings.database_path)
     check_database_migrations(engine)
     sessions = create_session_factory(engine)
@@ -88,6 +95,7 @@ def build_runtime(
         gateway=resolved_gateway,
         lease=lease,
         executor=resolved_executor,
+        capabilities=resolved_capabilities,
         idle_sleep_seconds=float(os.environ.get("WORKER_IDLE_SLEEP_SECONDS", "1.0")),
     )
     return WorkerRuntime(
@@ -95,6 +103,7 @@ def build_runtime(
         engine=engine,
         settings=resolved_settings,
         executor=resolved_executor,
+        capabilities=resolved_capabilities,
     )
 
 
