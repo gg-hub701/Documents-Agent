@@ -7,6 +7,7 @@ for HTTP payloads, but they are not part of the OpenAPI document yet (see
 
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import Self
 from uuid import UUID
 
@@ -107,10 +108,16 @@ class ClarificationIntent(IntentModel):
         return self
 
 
+class IntentStep(IntentModel):
+    task_kind: TaskKind
+    goal: str = Field(min_length=1, max_length=1000)
+
+
 class Intent(IntentModel):
     """Design 5.2 structured understanding object."""
 
-    task_kinds: list[TaskKind] = Field(min_length=1, max_length=6)
+    task_kinds: list[TaskKind] = Field(default_factory=list[TaskKind], max_length=6)
+    steps: list[IntentStep] = Field(default_factory=list[IntentStep], max_length=20)
     goal: str = Field(min_length=1, max_length=1000)
     files: list[IntentFile] = Field(default_factory=list[IntentFile])
     outputs: list[IntentOutput] = Field(default_factory=list[IntentOutput])
@@ -127,6 +134,20 @@ class Intent(IntentModel):
     def _intent_invariants(self) -> Self:
         if len(set(self.task_kinds)) != len(self.task_kinds):
             raise ValueError("task_kinds 不能重复")
+        if self.steps:
+            derived_kinds = list(
+                dict.fromkeys(step.task_kind for step in self.steps),
+            )
+            if self.task_kinds and self.task_kinds != derived_kinds:
+                raise ValueError("task_kinds 必须与 steps 的类型顺序一致")
+            self.task_kinds = derived_kinds
+        else:
+            if not self.task_kinds:
+                raise ValueError("任务必须包含至少一个步骤")
+            self.steps = [
+                IntentStep(task_kind=kind, goal=self.goal)
+                for kind in self.task_kinds
+            ]
         file_ids = [item.file_id for item in self.files]
         if len(set(file_ids)) != len(file_ids):
             raise ValueError("files 中的 file_id 不能重复")
@@ -144,6 +165,52 @@ class Intent(IntentModel):
                 raise ValueError(
                     f"generation.source_file_ids 引用了未声明的文件: {unknown}",
                 )
+        return self
+
+
+class ModelIntentTaskKind(StrEnum):
+    READ = "read"
+    EDIT = "edit"
+    CONVERT = "convert"
+
+
+class ModelIntentStep(IntentModel):
+    task_kind: ModelIntentTaskKind
+    goal: str = Field(min_length=1, max_length=1000)
+
+
+class ModelIntent(IntentModel):
+    """Intent schema exposed to the model.
+
+    Historical task and job enums retain the removed generation kinds for
+    database compatibility, but the model is never allowed to select them.
+    """
+
+    steps: list[ModelIntentStep] = Field(
+        min_length=1,
+        max_length=20,
+    )
+    goal: str = Field(min_length=1, max_length=1000)
+    files: list[IntentFile] = Field(default_factory=list[IntentFile])
+    outputs: list[IntentOutput] = Field(default_factory=list[IntentOutput])
+    conversion_targets: list[ConversionTarget] = Field(
+        default_factory=list[ConversionTarget],
+    )
+    generation: GenerationIntent = Field(default_factory=GenerationIntent)
+    required_operations: list[str] = Field(default_factory=list[str])
+    hard_constraints: list[str] = Field(default_factory=list[str])
+    assumptions: list[str] = Field(default_factory=list[str])
+    clarification: ClarificationIntent = Field(
+        default_factory=ClarificationIntent,
+    )
+
+    @model_validator(mode="after")
+    def _matches_intent_contract(self) -> Self:
+        payload = self.model_dump(mode="json")
+        payload["task_kinds"] = list(
+            dict.fromkeys(step.task_kind for step in self.steps),
+        )
+        Intent.model_validate(payload)
         return self
 
 

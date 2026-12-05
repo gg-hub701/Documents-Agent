@@ -147,16 +147,13 @@ class PlanCompiler:
             jobs.append(compose_job)
 
         jobs.extend(self._conversion_jobs(request, jobs))
+        self._ensure_type_coverage(jobs, request.intent)
         return jobs
 
     # ------------------------------------------------------------------ jobs
 
     def _read_job(self, request: CompileInput, kinds: set[TaskKind]) -> PlanJob | None:
         if TaskKind.READ not in kinds:
-            return None
-        if TaskKind.EDIT in kinds:
-            # Reading is auxiliary for edit tasks; the edit handler already
-            # receives a source snapshot.
             return None
         selected = request.base_files or request.files
         if not selected:
@@ -168,7 +165,7 @@ class PlanCompiler:
         return PlanJob(
             job_id="read-1",
             job_type=JobType.READ,
-            goal=request.intent.goal,
+            goal=self._goal_for_kind(request.intent, TaskKind.READ),
             input_refs=self._file_refs(request, selected),
             depends_on=[],
             output=None,
@@ -221,7 +218,7 @@ class PlanCompiler:
                 PlanJob(
                     job_id=job_id,
                     job_type=JobType.EDIT,
-                    goal=request.intent.goal,
+                    goal=self._goal_for_kind(request.intent, TaskKind.EDIT),
                     input_refs=self._file_refs(
                         request,
                         (candidate,),
@@ -513,6 +510,7 @@ class PlanCompiler:
         jobs = list(existing_jobs)
         added: list[PlanJob] = []
         next_index = self._next_convert_index(jobs)
+        convert_goal = self._goal_for_kind(request.intent, TaskKind.CONVERT)
         for target in request.intent.conversion_targets:
             label = target.label or (
                 f"{target.source_format.value} 转 {target.target_format.value}"
@@ -532,6 +530,7 @@ class PlanCompiler:
                         target_format=target.target_format,
                         predecessor=producer.job_id,
                         label=label,
+                        goal=convert_goal,
                     )
                     next_index += 1
                     jobs.append(job)
@@ -559,6 +558,7 @@ class PlanCompiler:
                     request=request,
                     profile=profile,
                     label=label,
+                    goal=convert_goal,
                 )
                 next_index += 1
                 jobs.append(job)
@@ -572,11 +572,12 @@ class PlanCompiler:
         request: CompileInput,
         profile: FileProfile,
         label: str,
+        goal: str,
     ) -> PlanJob:
         return PlanJob(
             job_id=job_id,
             job_type=JobType.CONVERT,
-            goal=f"将 {target.source_format.value} 转换为 {target.target_format.value}",
+            goal=goal,
             input_refs=self._file_refs(request, (profile,)),
             depends_on=[],
             output=PlanOutput(
@@ -612,11 +613,13 @@ class PlanCompiler:
         target_format: SupportedFormat,
         predecessor: str,
         label: str,
+        goal: str | None = None,
     ) -> PlanJob:
         return PlanJob(
             job_id=job_id,
             job_type=JobType.CONVERT,
-            goal=f"将 {source_format.value} 转换为 {target_format.value}",
+            goal=goal
+            or f"将 {source_format.value} 转换为 {target_format.value}",
             input_refs=[
                 PlanInputRef(
                     kind="job_artifact",
@@ -643,6 +646,31 @@ class PlanCompiler:
         )
 
     # --------------------------------------------------------------- helpers
+
+    @staticmethod
+    def _goal_for_kind(intent: Intent, task_kind: TaskKind) -> str:
+        goals = list(
+            dict.fromkeys(
+                step.goal
+                for step in intent.steps
+                if step.task_kind is task_kind
+            ),
+        )
+        return "；".join(goals)[:1000] if goals else intent.goal
+
+    @staticmethod
+    def _ensure_type_coverage(
+        jobs: list[PlanJob],
+        intent: Intent,
+    ) -> None:
+        actual = {job.job_type.value for job in jobs}
+        missing = [kind.value for kind in intent.task_kinds if kind.value not in actual]
+        if missing:
+            raise PlanValidationError(
+                ErrorCode.VALIDATION_FAILED,
+                "不同任务类型必须拆分为独立 Job",
+                details={"missing_job_types": missing},
+            )
 
     @staticmethod
     def _uploaded_refs(
