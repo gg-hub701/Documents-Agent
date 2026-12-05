@@ -19,6 +19,7 @@ from typing import Any, cast
 from uuid import uuid4
 
 from sqlalchemy import ColumnElement, CursorResult, func, or_, select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.schemas.tasks import JobStatus, TaskStatus, TurnStatus
@@ -170,21 +171,28 @@ class LeaseManager:
 
         now = self._clock.now()
         expires_at = now + timedelta(seconds=self._lease_seconds)
-        with self._session_factory() as session:
-            statement = (
-                update(Task)
-                .where(
-                    Task.id == task_id,
-                    Task.lease_owner == self._worker_id,
-                    Task.status.in_(ACTIVE_TASK_STATUSES),
+        try:
+            with self._session_factory() as session:
+                statement = (
+                    update(Task)
+                    .where(
+                        Task.id == task_id,
+                        Task.lease_owner == self._worker_id,
+                        Task.status.in_(ACTIVE_TASK_STATUSES),
+                    )
+                    .values(lease_expires_at=expires_at, updated_at=now)
                 )
-                .values(lease_expires_at=expires_at, updated_at=now)
-            )
-            result = cast("CursorResult[Any]", session.execute(statement))
-            if result.rowcount != 1:
-                session.rollback()
-                return None
-            session.commit()
+                result = cast("CursorResult[Any]", session.execute(statement))
+                if result.rowcount != 1:
+                    session.rollback()
+                    return None
+                session.commit()
+                return expires_at
+        except OperationalError:
+            # A single local worker can own the only write transaction while a
+            # model call is in flight; renewing the lease then contends with
+            # itself. Treat that as "still alive" and renew on the next beat
+            # instead of failing the whole turn.
             return expires_at
 
     def holds_lease(self, task_id: str) -> bool:

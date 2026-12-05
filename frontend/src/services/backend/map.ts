@@ -1,0 +1,212 @@
+/**
+ * 后端 DTO ↔ 前端领域模型 的映射。
+ * 领域模型（Session/Message/Job/Artifact）沿用第一版前端的形状，
+ * 让所有展示组件保持不动，只替换数据来源。
+ */
+import type {
+  Artifact,
+  Clarification,
+  FileFormat,
+  Job,
+  JobStatus,
+  JobType,
+  Message,
+  Session,
+  TaskStatus,
+  UploadRecord,
+} from '../../types';
+import type {
+  ArtifactDto,
+  JobDto,
+  TaskDetailDto,
+  TaskSummaryDto,
+  UploadedFileDto,
+} from '../../api/client';
+
+const JOB_TYPE_LABELS: Record<JobType, string> = {
+  read: '读取与解析',
+  edit: '编辑文档',
+  convert: '格式转换',
+  template_generate: '模板生成',
+  generate_from_scratch: '从零生成',
+  image_compose: '图片合成',
+};
+
+export function jobTypeLabel(type: JobType | string): string {
+  return JOB_TYPE_LABELS[type as JobType] ?? String(type);
+}
+
+export function toJob(job: JobDto): Job {
+  const warnings = job.warnings ?? [];
+  return {
+    job_id: job.job_id,
+    job_type: job.job_type as JobType,
+    goal: job.goal || jobTypeLabel(job.job_type),
+    status: job.status as JobStatus,
+    depends_on: job.depends_on ?? [],
+    target_format: job.target_format ?? undefined,
+    dependency_state: (job.dependency_state as Job['dependency_state']) ?? 'ready',
+    result_artifact_id: job.result_artifact_id ?? undefined,
+    tools: [],
+    validations: warnings.map((message, index) => ({
+      id: `${job.job_id}-warn-${index}`,
+      validator: 'pipeline',
+      label: message,
+      status: 'warning' as const,
+      summary: message,
+    })),
+    blocked_reason: job.blocked_reason ?? undefined,
+  };
+}
+
+function labelFor(artifact: ArtifactDto, detail: TaskDetailDto): string {
+  const group = detail.result_groups?.find((item) =>
+    item.artifact_ids.includes(artifact.artifact_id),
+  );
+  if (group?.label) return group.label;
+  return `${String(artifact.format).toUpperCase()} 产物`;
+}
+
+export function toArtifact(artifact: ArtifactDto, detail: TaskDetailDto): Artifact {
+  return {
+    artifact_id: artifact.artifact_id,
+    job_id: artifact.job_id ?? '',
+    label: labelFor(artifact, detail),
+    format: artifact.format as FileFormat,
+    size_bytes: artifact.size_bytes,
+    kind: artifact.kind === 'intermediate' ? 'intermediate' : 'result',
+    sha256: artifact.sha256,
+  };
+}
+
+export function toUpload(record: UploadedFileDto): UploadRecord {
+  return {
+    upload_id: record.upload_id,
+    original_name: record.original_name,
+    format: record.format,
+    size_bytes: record.size_bytes,
+    status: 'validated',
+    role: (record.selected_role as UploadRecord['role']) ?? 'pending',
+    role_evidence: record.candidate_roles?.[0]?.evidence?.join('；'),
+  };
+}
+
+function buildMessages(detail: TaskDetailDto, artifacts: Artifact[], jobs: Job[]): Message[] {
+  const byTurn = new Map<string, Message[]>();
+  for (const message of detail.messages ?? []) {
+    const bucket = byTurn.get(message.turn_id) ?? [];
+    bucket.push({
+      id: message.message_id,
+      role: message.role === 'system' ? 'system_notice' : message.role,
+      content: message.content,
+      created_at: message.created_at,
+    });
+    byTurn.set(message.turn_id, bucket);
+  }
+
+  const turns = [...(detail.turns ?? [])].sort((a, b) => a.sequence - b.sequence);
+  const messages: Message[] = [];
+
+  turns.forEach((turn, index) => {
+    const turnMessages = byTurn.get(turn.turn_id) ?? [];
+    const userMessages = turnMessages.filter((item) => item.role === 'user');
+    const assistantMessages = turnMessages.filter((item) => item.role !== 'user');
+
+    if (userMessages.length > 0) {
+      messages.push(...userMessages);
+    } else if (turn.instruction) {
+      messages.push({
+        id: `turn-${turn.turn_id}`,
+        role: 'user',
+        content: turn.instruction,
+        created_at: turn.created_at,
+      });
+    }
+
+    const isLast = index === turns.length - 1;
+    const attachmentText = assistantMessages.map((item) => item.content).join('\n\n');
+    messages.push({
+      id: `assistant-${turn.turn_id}`,
+      role: 'assistant',
+      content: attachmentText,
+      created_at: turn.finished_at ?? turn.started_at ?? turn.created_at,
+      attachments: isLast ? undefined : undefined,
+      jobs: isLast ? jobs : undefined,
+      artifacts: isLast ? artifacts : undefined,
+    });
+  });
+
+  if (turns.length === 0) {
+    for (const message of detail.messages ?? []) {
+      messages.push({
+        id: message.message_id,
+        role: message.role === 'system' ? 'system_notice' : message.role,
+        content: message.content,
+        created_at: message.created_at,
+      });
+    }
+  }
+
+  const pending = detail.pending_clarification;
+  if (pending && detail.status === 'awaiting_clarification') {
+    const clarification: Clarification = {
+      id: pending.clarification_id,
+      question: pending.question,
+      status: pending.status === 'expired' ? 'cancelled' : pending.status,
+      suggested_answers: (pending.options ?? []).map((option) => ({
+        label: option.label,
+        value: option.value,
+        rationale: option.rationale ?? '',
+        recommended: option.recommended,
+      })),
+    };
+    const last = messages[messages.length - 1];
+    if (last && last.role === 'assistant') {
+      last.clarification = clarification;
+    } else {
+      messages.push({
+        id: `assistant-${pending.clarification_id}`,
+        role: 'assistant',
+        content: '',
+        created_at: detail.updated_at,
+        clarification,
+      });
+    }
+  }
+
+  return messages;
+}
+
+export function toSession(detail: TaskDetailDto): Session {
+  const artifacts = (detail.artifacts ?? []).map((item) => toArtifact(item, detail));
+  const jobs = (detail.jobs ?? []).map(toJob);
+  return {
+    id: detail.task_id,
+    title: detail.title,
+    status: detail.status as TaskStatus,
+    created_at: detail.created_at,
+    updated_at: detail.updated_at,
+    messages: buildMessages(detail, artifacts, jobs),
+    uploads: (detail.uploaded_files ?? []).map(toUpload),
+    artifacts,
+    jobs,
+  };
+}
+
+export function toSessionStub(summary: TaskSummaryDto): Session {
+  return {
+    id: summary.task_id,
+    title: summary.title,
+    status: summary.status as TaskStatus,
+    created_at: summary.created_at,
+    updated_at: summary.updated_at,
+    messages: [],
+    uploads: [],
+    artifacts: [],
+    jobs: [],
+  };
+}
+
+export function isActiveStatus(status: TaskStatus | string): boolean {
+  return ['queued', 'running', 'awaiting_clarification'].includes(String(status));
+}
