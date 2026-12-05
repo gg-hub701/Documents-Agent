@@ -12,7 +12,7 @@
 
 ## Execution Progress (live)
 
-Updated 2026-12-05 while executing Task 2. Step checkboxes for Tasks 1 and 2 are
+Updated 2026-12-05 after Task 2 completed. Step checkboxes for Tasks 1 and 2 are
 kept in sync with this section.
 
 **Completed**
@@ -22,12 +22,20 @@ kept in sync with this section.
   (`test: import worker tool registry from production namespace`). Full suite
   `609 passed`; ruff clean; touched-file pyright clean. Report:
   `.superpowers/sdd/office-read-edit-execution/task-1-report.md`.
+- Task 2: Frozen Input Resolution. Commit `67442d2`
+  (`feat: resolve frozen worker inputs`). New
+  `backend/app/worker/composite_executor.py` plus
+  `backend/tests/test_worker_input_resolution.py`; full suite `622 passed`,
+  focused `13 passed`, ruff and touched-file pyright clean. Report:
+  `.superpowers/sdd/office-read-edit-execution/task-2-report.md`.
 
-**Current: Task 2: Frozen Input Resolution**
+**Next: Task 3: Read Snapshot Persistence** (not started)
 
-- Files on disk, not yet committed: `backend/app/worker/composite_executor.py`
-  (new) and `backend/tests/test_worker_input_resolution.py` (new). The brief lists
-  the executor as "Modify"; it is created, per the pre-flight ruling.
+Task 2 detail
+
+- Files created: `backend/app/worker/composite_executor.py` and
+  `backend/tests/test_worker_input_resolution.py`. The brief lists the executor as
+  "Modify"; it is created, per the pre-flight ruling.
 - Resolver follows Step 3 verbatim: `InputResolutionError(code, message)` and
   `resolve_job_inputs(session, data_dir, request) -> tuple[ResolvedInput, ...]`.
   It validates upload/artifact ownership against `request.task_id`, requires
@@ -48,8 +56,10 @@ kept in sync with this section.
   7 `SIM117` context merges and 1 `I001` import-block split). `uv run pyright` on
   both files: `0 errors, 0 warnings`. Step 3's `kind=kind` needed no `Literal`
   cast because pyright narrows a `str` on `== "upload"` comparisons.
-- Outstanding for Task 2: full-suite run, Step 5 commit, self-review, and
-  `.superpowers/sdd/office-read-edit-execution/task-2-report.md`.
+- Task 2 Step 5 committed as `67442d2`; self-review and report done. Deferred
+  minors recorded in the report: an empty frozen digest skips the hash check by
+  design, an out-of-enum `format` raises a bare `ValueError`, and `size_bytes` is
+  not re-checked.
 
 **Remaining:** Tasks 3-10, none started.
 
@@ -537,7 +547,7 @@ Run: `uv run pytest backend/tests/test_worker_input_resolution.py -v`
 
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add backend/app/worker/composite_executor.py backend/tests/test_worker_input_resolution.py
