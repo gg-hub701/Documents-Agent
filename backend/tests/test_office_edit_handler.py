@@ -1,4 +1,4 @@
-# pyright: reportMissingTypeStubs=false, reportAttributeAccessIssue=false, reportOptionalMemberAccess=false, reportGeneralTypeIssues=false, reportArgumentType=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+# pyright: reportMissingTypeStubs=false, reportAttributeAccessIssue=false, reportOptionalMemberAccess=false, reportGeneralTypeIssues=false, reportArgumentType=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportPrivateUsage=false
 from __future__ import annotations
 
 import hashlib
@@ -10,12 +10,14 @@ import openpyxl
 import pytest
 import xlsxwriter
 from app.api.schemas.uploads import SupportedFormat
+from app.documents.ppt.editor import PowerPointEditOperation, PowerPointEditPlan
+from app.documents.snapshot import DocumentSnapshot
 from app.infrastructure.model_gateway.errors import ModelErrorCode, ModelGatewayError
 from app.infrastructure.model_gateway.fake import FakeModelGateway
 from app.infrastructure.model_gateway.gateway import ModelOperation
 from app.infrastructure.office.gate import OfficeComGate
 from app.worker.executor import JobExecutionRequest
-from app.worker.office_edit import OfficeEditHandler
+from app.worker.office_edit import OfficeEditHandler, _ppt_expected
 from app.worker.tool_registry import ResolvedInput, ToolContext
 from docx import Document
 from pptx import Presentation
@@ -76,6 +78,40 @@ def make_edit_context(
         office_gate=office_gate
         or OfficeComGate(timeout_seconds=1, platform="linux"),
     )
+
+
+def test_ppt_expected_remaps_formatting_after_reorder_and_delete() -> None:
+    snapshot = DocumentSnapshot(
+        format="pptx",
+        content_hash="a" * 64,
+        metadata={"slide_count": 13},
+    )
+    plan = PowerPointEditPlan(
+        operations=[
+            PowerPointEditOperation(
+                operation="format_shape",
+                slide_index=9,
+                shape_id=17,
+                font_color="FFFFFF",
+            ),
+            PowerPointEditOperation(
+                operation="format_shape",
+                slide_index=12,
+                shape_id=19,
+                font_color="FFFFFF",
+            ),
+            PowerPointEditOperation(
+                operation="reorder_slides",
+                slide_order=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 11],
+            ),
+            PowerPointEditOperation(operation="delete_slide", slide_index=8),
+        ],
+    )
+
+    expected = _ppt_expected(plan, snapshot)
+
+    formatting = cast("list[dict[str, object]]", expected["formatting"])
+    assert [item["slide_index"] for item in formatting] == [8, 10]
 
 
 @pytest.mark.asyncio

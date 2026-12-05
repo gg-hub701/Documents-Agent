@@ -126,3 +126,41 @@ def test_visual_validator_warns_when_rendering_is_unavailable(
 
     assert checks[0].status == "warning"
     assert checks[0].code == "OFFICE_VISUAL_VALIDATION_UNAVAILABLE"
+
+
+def test_visual_validator_does_not_fail_for_a_preexisting_issue(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.docx"
+    output = tmp_path / "output.docx"
+    for path in (source, output):
+        document = Document()
+        document.add_paragraph("Long existing heading")
+        document.save(str(path))
+    issue = {
+        "page_number": 1,
+        "severity": "error",
+        "code": "HEADING_OVERFLOW",
+        "description": 'The heading "Long existing heading" overflows its card.',
+    }
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.VISION: [
+                {"issues": [issue]},
+                {"issues": [issue]},
+            ],
+        },
+    )
+
+    checks = OfficeVisualValidator(RenderingGate(), gateway).validate(
+        ValidationContext(
+            path=output,
+            source_path=source,
+            file_format=SupportedFormat.DOCX,
+            workspace_root=tmp_path,
+        ),
+    )
+
+    assert checks[0].status == "warning"
+    assert checks[0].code == "OFFICE_VISUAL_PREEXISTING_ISSUES"
+    assert len(gateway.calls) == 2

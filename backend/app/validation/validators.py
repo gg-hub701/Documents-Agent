@@ -480,29 +480,135 @@ class OfficeVisualValidator:
     def validate(self, context: ValidationContext) -> tuple[ValidationCheck, ...]:
         if self._office_gate is None:
             return (_visual_unavailable("Office rendering gate is unavailable"),)
+        workspace_root = context.workspace_root or context.path.parent
+        try:
+            page_numbers, review = self._inspect(context.path, workspace_root)
+        except Exception as exc:
+            return (
+                _visual_unavailable(
+                    f"Office visual validation could not run: {type(exc).__name__}",
+                ),
+            )
+
+        baseline_issues: list[OfficeVisualIssue] = []
+        baseline_pages: list[int] = []
+        baseline_unavailable = False
+        if (
+            context.source_path is not None
+            and context.source_path.is_file()
+            and context.source_path.resolve() != context.path.resolve()
+        ):
+            try:
+                baseline_pages, baseline = self._inspect(
+                    context.source_path,
+                    workspace_root,
+                )
+                baseline_issues = baseline.issues
+            except Exception:
+                baseline_unavailable = True
+        baseline_signatures = {
+            _visual_issue_signature(issue) for issue in baseline_issues
+        }
+        new_issues = [
+            issue
+            for issue in review.issues
+            if _visual_issue_signature(issue) not in baseline_signatures
+        ]
+        preexisting_issues = [
+            issue
+            for issue in review.issues
+            if _visual_issue_signature(issue) in baseline_signatures
+        ]
+        if not new_issues:
+            if preexisting_issues:
+                return (
+                    _check(
+                        validator=self.name,
+                        code="OFFICE_VISUAL_PREEXISTING_ISSUES",
+                        status="warning",
+                        summary=(
+                            "rendered Office pages retain pre-existing visual issues"
+                        ),
+                        evidence={
+                            "sampled_pages": page_numbers,
+                            "baseline_pages": baseline_pages,
+                            "issues": [
+                                issue.model_dump(mode="json")
+                                for issue in preexisting_issues
+                            ],
+                            "baseline_unavailable": baseline_unavailable,
+                        },
+                        locator="office:visual",
+                        suggested_action=(
+                            "Review the pre-existing layout issues separately; "
+                            "they were not introduced by this edit."
+                        ),
+                    ),
+                )
+            return (
+                _check(
+                    validator=self.name,
+                    code="OFFICE_VISUAL_CLEAN",
+                    status="passed",
+                    summary="rendered Office pages contain no detected visual issues",
+                    evidence={"sampled_pages": page_numbers},
+                    locator="office:visual",
+                ),
+            )
+        issues = [issue.model_dump(mode="json") for issue in new_issues]
+        has_error = any(issue.severity == "error" for issue in new_issues)
+        return (
+            _check(
+                validator=self.name,
+                code="OFFICE_VISUAL_ISSUES",
+                status="failed" if has_error else "warning",
+                summary=(
+                    "rendered Office pages contain new blocking visual issues"
+                    if has_error
+                    else "rendered Office pages contain new visual warnings"
+                ),
+                evidence={
+                    "sampled_pages": page_numbers,
+                    "baseline_pages": baseline_pages,
+                    "issues": issues,
+                    "baseline_unavailable": baseline_unavailable,
+                },
+                locator="office:visual",
+                suggested_action=(
+                    "Adjust the affected shapes or paragraphs and regenerate the artifact."
+                ),
+            ),
+        )
+
+    def _inspect(
+        self,
+        source_path: Path,
+        workspace_root: Path,
+    ) -> tuple[list[int], OfficeVisualReview]:
         with tempfile.NamedTemporaryFile(
             prefix=".office-visual-",
             suffix=".pdf",
-            dir=context.path.parent,
+            dir=source_path.parent,
             delete=False,
         ) as handle:
             rendered = Path(handle.name)
         rendered.unlink(missing_ok=True)
         try:
-            if context.file_format is SupportedFormat.DOCX:
-                rendered = self._office_gate.render_word_to_pdf(
-                    context.path,
+            gate = cast("Any", self._office_gate)
+            if source_path.suffix.lower() == ".docx":
+                rendered = gate.render_word_to_pdf(
+                    source_path,
                     rendered,
-                    context.workspace_root or context.path.parent,
+                    workspace_root,
                 )
             else:
-                rendered = self._office_gate.render_powerpoint_to_pdf(
-                    context.path,
+                rendered = gate.render_powerpoint_to_pdf(
+                    source_path,
                     rendered,
-                    context.workspace_root or context.path.parent,
+                    workspace_root,
                 )
             page_numbers, images = _sample_rendered_pages(rendered)
-            review = _run_awaitable(
+            return page_numbers, _run_awaitable(
                 self._gateway.vision(
                     images,
                     (
@@ -514,47 +620,8 @@ class OfficeVisualValidator:
                     OfficeVisualReview,
                 ),
             )
-        except Exception as exc:
-            return (
-                _visual_unavailable(
-                    f"Office visual validation could not run: {type(exc).__name__}",
-                ),
-            )
         finally:
             rendered.unlink(missing_ok=True)
-        if not review.issues:
-            return (
-                _check(
-                    validator=self.name,
-                    code="OFFICE_VISUAL_CLEAN",
-                    status="passed",
-                    summary="rendered Office pages contain no detected visual issues",
-                    evidence={"sampled_pages": page_numbers},
-                    locator="office:visual",
-                ),
-            )
-        issues = [issue.model_dump(mode="json") for issue in review.issues]
-        has_error = any(issue.severity == "error" for issue in review.issues)
-        return (
-            _check(
-                validator=self.name,
-                code="OFFICE_VISUAL_ISSUES",
-                status="failed" if has_error else "warning",
-                summary=(
-                    "rendered Office pages contain blocking visual issues"
-                    if has_error
-                    else "rendered Office pages contain visual warnings"
-                ),
-                evidence={
-                    "sampled_pages": page_numbers,
-                    "issues": issues,
-                },
-                locator="office:visual",
-                suggested_action=(
-                    "Adjust the affected shapes or paragraphs and regenerate the artifact."
-                ),
-            ),
-        )
 
 
 class ImageValidator:
@@ -692,6 +759,18 @@ def _sample_rendered_pages(path: Path) -> tuple[list[int], list[bytes]]:
             )
             images.append(pixmap.tobytes("png"))
     return page_numbers, images
+
+
+def _visual_issue_signature(issue: OfficeVisualIssue) -> tuple[str, tuple[str, ...]]:
+    quoted = tuple(
+        match.strip().casefold()
+        for pattern in (
+            re.findall(r'"([^"]{2,200})"', issue.description),
+            re.findall(r"“([^”]{2,200})”", issue.description),
+        )
+        for match in pattern
+    )
+    return issue.code.casefold(), quoted
 
 
 def _run_awaitable(value: Any) -> Any:

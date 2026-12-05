@@ -189,39 +189,64 @@ def _ppt_expected(
     plan: PowerPointEditPlan,
     snapshot: DocumentSnapshot,
 ) -> dict[str, object]:
-    formatting = [
-        {
-            "slide_index": operation.slide_index,
-            "shape_id": operation.shape_id,
-            **{
-                name: value
-                for name, value in (
-                    ("table_row", operation.table_row),
-                    ("table_column", operation.table_column),
-                    ("font_name", operation.font_name),
-                    ("font_color", operation.font_color),
-                    ("font_size_pt", operation.font_size_pt),
-                    ("bold", operation.bold),
-                    ("italic", operation.italic),
-                )
-                if value is not None
-            },
-        }
-        for operation in plan.operations
-        if operation.operation == "format_shape"
-    ]
     slide_count = int(snapshot.metadata.get("slide_count", 0))
+    slide_order = list(range(slide_count))
+    formatting: list[dict[str, object]] = []
     theme_colors: dict[str, str] = {}
+    next_added_identity = -1
     for operation in plan.operations:
-        if operation.operation in {"add_slide", "duplicate_slide"}:
-            slide_count += 1
+        if operation.operation == "format_shape" and operation.slide_index is not None:
+            if 0 <= operation.slide_index < len(slide_order):
+                formatting.append(
+                    {
+                        "_slide_identity": slide_order[operation.slide_index],
+                        "shape_id": operation.shape_id,
+                        **{
+                            name: value
+                            for name, value in (
+                                ("table_row", operation.table_row),
+                                ("table_column", operation.table_column),
+                                ("font_name", operation.font_name),
+                                ("font_color", operation.font_color),
+                                ("font_size_pt", operation.font_size_pt),
+                                ("bold", operation.bold),
+                                ("italic", operation.italic),
+                            )
+                            if value is not None
+                        },
+                    },
+                )
+        elif operation.operation in {"add_slide", "duplicate_slide"}:
+            slide_order.append(next_added_identity)
+            next_added_identity -= 1
         elif operation.operation == "delete_slide":
-            slide_count -= 1
+            if (
+                operation.slide_index is not None
+                and 0 <= operation.slide_index < len(slide_order)
+            ):
+                slide_order.pop(operation.slide_index)
+        elif operation.operation == "reorder_slides" and operation.slide_order:
+            if sorted(operation.slide_order) == list(range(len(slide_order))):
+                slide_order = [slide_order[index] for index in operation.slide_order]
         elif operation.operation == "set_theme_colors":
             theme_colors.update(operation.theme_colors)
-    expected: dict[str, object] = {"slide_count": max(0, slide_count)}
-    if formatting:
-        expected["formatting"] = formatting
+    final_positions = {
+        identity: index for index, identity in enumerate(slide_order)
+    }
+    resolved_formatting: list[dict[str, object]] = []
+    for item in formatting:
+        identity = cast("int", item.pop("_slide_identity"))
+        final_index = final_positions.get(identity)
+        if final_index is not None:
+            resolved_formatting.append(
+                {
+                    "slide_index": final_index,
+                    **item,
+                },
+            )
+    expected: dict[str, object] = {"slide_count": len(slide_order)}
+    if resolved_formatting:
+        expected["formatting"] = resolved_formatting
     if theme_colors:
         expected["theme_colors"] = theme_colors
     return expected
