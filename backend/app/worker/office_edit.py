@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import cast
@@ -20,6 +18,7 @@ from app.documents.snapshot import DocumentSnapshot, DocumentToolError
 from app.documents.word.editor import WordEditPlan, edit_word_document
 from app.documents.word.reader import read_word_snapshot
 from app.infrastructure.model_gateway.errors import ModelGatewayError
+from app.worker.edit_plan_audit import edit_plan_audit
 from app.worker.tool_registry import ResolvedInput, ToolContext, ToolResult
 
 _MODEL_OUTPUT_INVALID_MESSAGE = "模型未能生成有效的编辑计划"
@@ -133,11 +132,6 @@ def _word_expected(plan: WordEditPlan) -> dict[str, object]:
     return {"contains": values} if values else {}
 
 
-def _json_digest(value: object) -> str:
-    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True).encode()
-    return hashlib.sha256(encoded).hexdigest()
-
-
 class OfficeEditHandler:
     async def execute(self, context: ToolContext) -> ToolResult:
         if len(context.inputs) != 1:
@@ -193,13 +187,15 @@ class OfficeEditHandler:
                 exc.code,
                 _DOCUMENT_EDIT_FAILED_MESSAGE,
             )
+        plan_json = plan.model_dump(mode="json")
+        audit = edit_plan_audit(plan_json)
         return ToolResult(
             status="warning" if warnings or snapshot.warnings else "succeeded",
             summary=f"已生成 {source.original_name} 的编辑副本",
             output_path=output,
             output_format=source.format,
             warnings=tuple(sorted({*warnings, *snapshot.warnings})),
-            evidence={"plan_sha256": _json_digest(plan.model_dump(mode="json"))},
+            evidence={"plan_sha256": audit["plan_sha256"]},
             validation_expected=expected,
-            plan_json=plan.model_dump(mode="json"),
+            plan_json=plan_json,
         )

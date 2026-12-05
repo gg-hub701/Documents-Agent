@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+from typing import cast
 from uuid import uuid4
 
 import openpyxl
 import pytest
+import xlsxwriter
 from app.api.schemas.uploads import SupportedFormat
 from app.infrastructure.model_gateway.errors import ModelErrorCode, ModelGatewayError
 from app.infrastructure.model_gateway.fake import FakeModelGateway
@@ -23,8 +25,17 @@ def make_edit_context(
     source: Path,
     file_format: str,
     gateway: FakeModelGateway,
+    *,
+    execution_arguments: dict[str, object] | None = None,
+    office_gate: OfficeComGate | None = None,
 ) -> ToolContext:
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    arguments: dict[str, object] = {
+        "output_label": f"edited.{file_format}",
+        "hard_constraints": [],
+    }
+    if execution_arguments is not None:
+        arguments.update(execution_arguments)
     request = JobExecutionRequest(
         task_id=str(uuid4()),
         turn_id=str(uuid4()),
@@ -36,10 +47,7 @@ def make_edit_context(
         target_format=file_format,
         execution_spec={
             "tool": "document.edit",
-            "arguments": {
-                "output_label": f"edited.{file_format}",
-                "hard_constraints": [],
-            },
+            "arguments": arguments,
         },
         attempt_id=str(uuid4()),
         frozen_inputs=(("upload", str(uuid4()), "source_file", digest),),
@@ -65,7 +73,8 @@ def make_edit_context(
         workspace_root=source.parent,
         staged_dir=staged,
         gateway=gateway,
-        office_gate=OfficeComGate(timeout_seconds=1, platform="linux"),
+        office_gate=office_gate
+        or OfficeComGate(timeout_seconds=1, platform="linux"),
     )
 
 
@@ -127,6 +136,72 @@ async def test_excel_edit_plan_is_generated_and_applied(tmp_path: Path) -> None:
     output = openpyxl.load_workbook(result.output_path, data_only=True)
     assert output["Data"]["A1"].value == "Name"
     assert output["Data"]["A2"].value == "Alice"
+
+
+@pytest.mark.asyncio
+async def test_excel_edit_recalculate_argument_invokes_injected_recalculator(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "formula.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.title = "Calc"
+    sheet["A1"] = 1
+    sheet["B1"] = "=A1+1"
+    workbook.save(source)
+    workbook.close()
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.GENERATE_SPEC: {
+                "operations": [
+                    {"operation": "clean_whitespace", "sheet": "Calc"},
+                ],
+                "expected_cells": {"Calc!B1": 2},
+            },
+        },
+    )
+
+    class RecordingRecalculator:
+        def __init__(self) -> None:
+            self.calls: list[tuple[Path, Path]] = []
+
+        def recalculate_excel(
+            self,
+            edited: str | Path,
+            destination: str | Path,
+            workspace_root: str | Path,
+        ) -> Path:
+            del workspace_root
+            source_path = Path(edited)
+            output_path = Path(destination)
+            self.calls.append((source_path, output_path))
+            recalculated = xlsxwriter.Workbook(output_path)
+            worksheet = recalculated.add_worksheet("Calc")
+            worksheet.write_number("A1", 1)
+            worksheet.write_formula("B1", "=A1+1", None, 2)
+            recalculated.close()
+            return output_path
+
+    recalculator = RecordingRecalculator()
+    context = make_edit_context(
+        source,
+        "xlsx",
+        gateway,
+        execution_arguments={"recalculate": True},
+        office_gate=cast(OfficeComGate, recalculator),
+    )
+
+    result = await OfficeEditHandler().execute(context)
+
+    assert result.status == "succeeded"
+    assert len(recalculator.calls) == 1
+    assert result.output_path is not None
+    recalculated = openpyxl.load_workbook(result.output_path, data_only=True)
+    try:
+        assert recalculated["Calc"]["B1"].value == 2
+    finally:
+        recalculated.close()
 
 
 @pytest.mark.asyncio

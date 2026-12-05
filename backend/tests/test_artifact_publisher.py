@@ -10,6 +10,7 @@ import pytest
 from app.api.schemas.uploads import SupportedFormat
 from app.documents.snapshot import DocumentBlock, DocumentSnapshot
 from app.infrastructure.db.models.artifact import Artifact
+from app.infrastructure.db.models.event import ExecutionEvent
 from app.infrastructure.db.models.job import Job, JobAttempt, ValidationResult
 from app.infrastructure.db.models.task import Message
 from app.infrastructure.db.models.upload import (
@@ -383,9 +384,71 @@ def test_publish_edit_does_not_publish_invalid_output(
 def test_publish_edit_reuses_same_attempt_artifact(tmp_path: Path) -> None:
     fixture = make_edit_publish_fixture(tmp_path)
     first = fixture.publish()
+    with fixture.database.sessions() as session:
+        first_validation_count = len(
+            session.scalars(select(ValidationResult)).all(),
+        )
+        first_event_count = len(
+            session.scalars(
+                select(ExecutionEvent).where(
+                    ExecutionEvent.type == "validation.finished",
+                ),
+            ).all(),
+        )
     second = fixture.publish_same_attempt()
 
     assert first.artifact_id == second.artifact_id
+    with fixture.database.sessions() as session:
+        artifacts = session.scalars(select(Artifact)).all()
+        validations = session.scalars(select(ValidationResult)).all()
+        validation_events = session.scalars(
+            select(ExecutionEvent).where(
+                ExecutionEvent.type == "validation.finished",
+            ),
+        ).all()
+    assert len(artifacts) == 1
+    assert len(validations) == first_validation_count * 2
+    assert {validation.artifact_id for validation in validations} == {
+        first.artifact_id,
+    }
+    assert len(validation_events) == first_event_count * 2
+
+
+def test_publish_edit_ignores_non_result_artifact_for_same_attempt(
+    tmp_path: Path,
+) -> None:
+    fixture = make_edit_publish_fixture(tmp_path)
+    non_result_id = str(uuid4())
+    with fixture.database.sessions() as session:
+        session.add(
+            Artifact(
+                id=non_result_id,
+                task_id=fixture.request.task_id,
+                turn_id=fixture.request.turn_id,
+                job_id=fixture.request.job_id,
+                kind="working",
+                format="docx",
+                relative_path="tasks/unused/working.docx",
+                sha256="a" * 64,
+                size_bytes=1,
+                state="published",
+                is_latest_working=True,
+                metadata_json={"job_attempt_id": fixture.request.attempt_id},
+                created_at=fixed_clock().now(),
+                published_at=fixed_clock().now(),
+            ),
+        )
+        session.commit()
+
+    published = fixture.publish()
+
+    assert published.artifact_id is not None
+    assert published.artifact_id != non_result_id
+    with fixture.database.sessions() as session:
+        results = session.scalars(
+            select(Artifact).where(Artifact.kind == "result"),
+        ).all()
+    assert [artifact.id for artifact in results] == [published.artifact_id]
 
 
 def test_publish_edit_cleans_destination_on_db_failure(

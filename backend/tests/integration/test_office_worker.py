@@ -224,6 +224,58 @@ async def test_worker_edits_docx_and_publishes_artifact(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_worker_rejects_negative_word_locator_without_artifact(
+    tmp_path: Path,
+) -> None:
+    fixture = make_worker_env(
+        tmp_path,
+        file_name="report.docx",
+        file_format="docx",
+        instruction="把最后一段改成更新后的内容",
+    )
+    document = Document()
+    document.add_paragraph("First content")
+    document.add_paragraph("Last content")
+    document.save(str(fixture.source_path))
+    fixture.sync_upload_hash()
+    fixture.gateway.set_response(
+        ModelOperation.UNDERSTAND,
+        intent_payload(
+            file_ids=(fixture.file_id,),
+            task_kinds=("edit",),
+            outputs=[{"label": "updated.docx", "format": "docx"}],
+        ),
+    )
+    fixture.gateway.set_response(
+        ModelOperation.GENERATE_SPEC,
+        {
+            "operations": [
+                {
+                    "operation": "replace_paragraph",
+                    "locator": {"part": "body", "paragraph_index": -1},
+                    "text": "Updated content",
+                },
+            ],
+            "refresh_fields": False,
+        },
+    )
+
+    result = await fixture.runner.run_once()
+
+    assert result.turn_status is TurnStatus.FAILED
+    with fixture.database.sessions() as session:
+        artifacts = session.scalars(select(Artifact)).all()
+        job = session.scalar(select(Job))
+    assert artifacts == []
+    assert job is not None
+    assert job.status == "failed"
+    publish_dir = (
+        fixture.database.settings.data_dir / "tasks" / job.task_id / "artifacts"
+    )
+    assert not publish_dir.exists() or not any(publish_dir.iterdir())
+
+
+@pytest.mark.asyncio
 async def test_worker_edits_xlsx_end_to_end(tmp_path: Path) -> None:
     fixture = make_worker_env(
         tmp_path,

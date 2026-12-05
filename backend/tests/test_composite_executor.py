@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -9,7 +10,12 @@ import openpyxl
 import pytest
 from app.api.schemas.uploads import SupportedFormat
 from app.infrastructure.db.models.artifact import Artifact
-from app.infrastructure.db.models.job import Job, JobAttempt
+from app.infrastructure.db.models.job import (
+    Job,
+    JobAttempt,
+    ToolInvocation,
+    ValidationResult,
+)
 from app.infrastructure.db.models.upload import ContentChunk, UploadedFile
 from app.infrastructure.model_gateway import FakeModelGateway, ModelOperation
 from app.infrastructure.office.gate import OfficeComGate
@@ -210,20 +216,21 @@ async def test_composite_executor_runs_office_read_and_persists_snapshot(
 async def test_composite_executor_runs_office_edit_and_publishes(
     tmp_path: Path,
 ) -> None:
+    edit_plan: dict[str, JsonValue] = {
+        "operations": [
+            {
+                "operation": "replace_paragraph",
+                "locator": {"part": "body", "paragraph_index": 0},
+                "text": "Updated content",
+            },
+        ],
+        "refresh_fields": False,
+    }
     fixture = make_composite_fixture(
         tmp_path,
         job_type="edit",
         tool_name="document.edit",
-        edit_plan={
-            "operations": [
-                {
-                    "operation": "replace_paragraph",
-                    "locator": {"part": "body", "paragraph_index": 0},
-                    "text": "Updated content",
-                },
-            ],
-            "refresh_fields": False,
-        },
+        edit_plan=edit_plan,
     )
     outcome = await fixture.executor.execute(
         fixture.request,
@@ -233,10 +240,51 @@ async def test_composite_executor_runs_office_edit_and_publishes(
     with fixture.database.sessions() as session:
         artifact = session.scalar(select(Artifact))
         job = session.get(Job, fixture.request.job_id)
+        invocation = session.scalar(select(ToolInvocation))
+        validation = session.scalar(select(ValidationResult))
     assert artifact is not None
     assert job is not None
+    assert invocation is not None
+    assert validation is not None
     assert artifact.state == "published"
     assert job.result_artifact_id == artifact.id
+    expected_plan = {
+        "operations": [
+            {
+                "operation": "replace_paragraph",
+                "locator": {"part": "body", "paragraph_index": 0},
+                "text": "Updated content",
+                "style_name": None,
+                "font_name": None,
+                "font_size_pt": None,
+                "bold": None,
+                "italic": None,
+                "underline": None,
+                "alignment": None,
+                "line_spacing": None,
+                "space_before_pt": None,
+                "space_after_pt": None,
+                "section_index": None,
+                "margins_pt": {},
+            },
+        ],
+        "refresh_fields": False,
+    }
+    canonical = json.dumps(
+        expected_plan,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    expected_digest = hashlib.sha256(canonical).hexdigest()
+    for payload in (
+        invocation.request_json,
+        invocation.result_json,
+        validation.evidence_json,
+        artifact.metadata_json,
+    ):
+        assert payload["plan"] == expected_plan
+        assert payload["plan_sha256"] == expected_digest
 
 
 @pytest.mark.asyncio

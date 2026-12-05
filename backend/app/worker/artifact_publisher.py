@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
 from uuid import UUID, uuid4
@@ -33,6 +33,7 @@ from app.validation import ValidationContext, register_default_validators
 from app.validation.models import ValidationCheck, ValidationReport
 from app.validation.pipeline import ValidationPipeline
 from app.validation.store import ValidationStore
+from app.worker.edit_plan_audit import edit_plan_audit
 from app.worker.tool_registry import ResolvedInput, ToolContext, ToolResult
 
 
@@ -194,6 +195,17 @@ class ArtifactPublisher:
                 expected=result.validation_expected,
             ),
         )
+        audit = edit_plan_audit(result.plan_json)
+        if audit:
+            report = ValidationReport(
+                checks=tuple(
+                    replace(
+                        check,
+                        evidence={**check.evidence, **audit},
+                    )
+                    for check in report.checks
+                ),
+            )
         with self._session_factory() as session:
             if report.status == "failed":
                 self._persist_validation(session, context, None, report)
@@ -203,6 +215,9 @@ class ArtifactPublisher:
                 return EditPublishResult("failed", None)
             existing = self._existing_attempt_artifact(session, context)
             if existing is not None:
+                self._persist_validation(session, context, existing.id, report)
+                self._append_validation_event(session, context, report)
+                session.commit()
                 output.unlink(missing_ok=True)
                 return EditPublishResult(
                     "warning" if report.status == "warning" else "passed",
@@ -240,11 +255,11 @@ class ArtifactPublisher:
                         "tool_name": context.tool_name,
                         "tool_version": 1,
                         "job_attempt_id": context.request.attempt_id,
-                        "plan_sha256": _json_digest(result.plan_json or {}),
                         "output_label": _metadata_output_label(
                             context,
                             result.summary,
                         ),
+                        **audit,
                     },
                     created_at=self._clock.now(),
                     published_at=self._clock.now(),
@@ -284,7 +299,10 @@ class ArtifactPublisher:
         context: ToolContext,
     ) -> Artifact | None:
         artifacts = session.scalars(
-            select(Artifact).where(Artifact.job_id == context.request.job_id),
+            select(Artifact).where(
+                Artifact.job_id == context.request.job_id,
+                Artifact.kind == "result",
+            ),
         ).all()
         for artifact in artifacts:
             if (
@@ -367,13 +385,3 @@ def _metadata_output_label(context: ToolContext, summary: str) -> str:
         if isinstance(output_label, str) and output_label.strip():
             return _safe_file_name(output_label)
     return _safe_file_name(summary)
-
-
-def _json_digest(value: object) -> str:
-    encoded = json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()

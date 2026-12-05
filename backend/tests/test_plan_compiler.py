@@ -99,6 +99,23 @@ def test_edit_intent_produces_one_delivery_job_with_a_slot() -> None:
     assert job.operation.tool == "document.edit"
 
 
+def test_xlsx_edit_recalculation_goal_compiles_recalculate_argument() -> None:
+    workbook = profile(name="budget.xlsx", file_format="xlsx")
+    plan = _compile(
+        intent_payload(
+            file_ids=(workbook.file_id,),
+            task_kinds=("edit",),
+            goal="重算公式并清理表格",
+            outputs=[{"label": "recalculated.xlsx", "format": "xlsx"}],
+        ),
+        _roles(workbook),
+        (workbook,),
+    )
+
+    job = plan.dag.by_id()["edit-1"]
+    assert job.operation.arguments["recalculate"] is True
+
+
 def test_conversion_targets_from_upload_need_no_predecessor() -> None:
     notes = profile(name="notes.txt", file_format="txt")
     plan = _compile(

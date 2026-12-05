@@ -40,6 +40,7 @@ from app.infrastructure.paths import (
     resolve_relative_path,
 )
 from app.worker.artifact_publisher import ArtifactPublisher
+from app.worker.edit_plan_audit import edit_plan_audit
 from app.worker.executor import JobExecutionOutcome, JobExecutionRequest
 from app.worker.read_executor import ReadJobExecutor
 from app.worker.tool_registry import (
@@ -48,6 +49,7 @@ from app.worker.tool_registry import (
     ToolDispatchError,
     ToolHandler,
     ToolRegistry,
+    ToolResult,
 )
 
 
@@ -265,6 +267,7 @@ class CompositeJobExecutor:
             gateway=self._gateway,
             office_gate=self._office_gate,
         )
+        result: ToolResult | None = None
         try:
             result = await handler.execute(context)
             if result.status == "failed":
@@ -319,6 +322,7 @@ class CompositeJobExecutor:
                 "summary": outcome.summary,
                 "warning_codes": list(outcome.warning_codes),
             },
+            plan_json=result.plan_json if result is not None else None,
         )
         return outcome
 
@@ -392,14 +396,23 @@ class CompositeJobExecutor:
         duration_ms: int,
         *,
         result_json: dict[str, object],
+        plan_json: dict[str, object] | None,
     ) -> None:
         now = self._clock.now()
+        audit = edit_plan_audit(plan_json)
         with self._session_factory() as session:
             invocation = session.get(ToolInvocation, invocation_id)
             if invocation is not None:
                 invocation.status = outcome.status
                 invocation.duration_ms = duration_ms
-                invocation.result_json = result_json
+                invocation.request_json = {
+                    **invocation.request_json,
+                    **audit,
+                }
+                invocation.result_json = {
+                    **result_json,
+                    **audit,
+                }
             append_event(
                 session,
                 task_id=request.task_id,

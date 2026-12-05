@@ -9,6 +9,7 @@ import pytest
 from docx import Document
 from docx.shared import Pt
 from PIL import Image
+from pydantic import ValidationError
 
 from backend.app.documents.word.editor import (
     WordEditError,
@@ -140,6 +141,165 @@ def test_word_edit_rejects_source_overwrite_and_paths_outside_workspace(
             workspace_root=tmp_path,
             plan=plan,
         )
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        {
+            "operation": "replace_paragraph",
+            "locator": {"part": "body", "paragraph_index": -1},
+            "text": "changed",
+        },
+        {
+            "operation": "replace_paragraph",
+            "locator": {
+                "part": "header",
+                "section_index": -1,
+                "paragraph_index": 0,
+            },
+            "text": "changed",
+        },
+        {
+            "operation": "replace_cell",
+            "locator": {
+                "part": "body",
+                "table_index": -1,
+                "row": 0,
+                "column": 0,
+            },
+            "text": "changed",
+        },
+        {
+            "operation": "replace_cell",
+            "locator": {
+                "part": "body",
+                "table_index": 0,
+                "row": -1,
+                "column": 0,
+            },
+            "text": "changed",
+        },
+        {
+            "operation": "replace_cell",
+            "locator": {
+                "part": "body",
+                "table_index": 0,
+                "row": 0,
+                "column": -1,
+            },
+            "text": "changed",
+        },
+        {
+            "operation": "set_margins",
+            "section_index": -1,
+            "margins_pt": {"top": 36},
+        },
+    ],
+)
+def test_word_edit_rejects_negative_locator_indices(
+    operation: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        WordEditOperation.model_validate(operation)
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        WordEditPlan(
+            operations=[
+                WordEditOperation(
+                    operation="replace_paragraph",
+                    locator={"part": "body", "paragraph_index": 99},
+                    text="changed",
+                ),
+            ],
+        ),
+        WordEditPlan(
+            operations=[
+                WordEditOperation(
+                    operation="replace_paragraph",
+                    locator={
+                        "part": "header",
+                        "section_index": 99,
+                        "paragraph_index": 0,
+                    },
+                    text="changed",
+                ),
+            ],
+        ),
+        WordEditPlan(
+            operations=[
+                WordEditOperation(
+                    operation="replace_cell",
+                    locator={
+                        "part": "body",
+                        "table_index": 99,
+                        "row": 0,
+                        "column": 0,
+                    },
+                    text="changed",
+                ),
+            ],
+        ),
+        WordEditPlan(
+            operations=[
+                WordEditOperation(
+                    operation="replace_cell",
+                    locator={
+                        "part": "body",
+                        "table_index": 0,
+                        "row": 99,
+                        "column": 0,
+                    },
+                    text="changed",
+                ),
+            ],
+        ),
+        WordEditPlan(
+            operations=[
+                WordEditOperation(
+                    operation="replace_cell",
+                    locator={
+                        "part": "body",
+                        "table_index": 0,
+                        "row": 0,
+                        "column": 99,
+                    },
+                    text="changed",
+                ),
+            ],
+        ),
+        WordEditPlan(
+            operations=[
+                WordEditOperation(
+                    operation="set_margins",
+                    section_index=99,
+                    margins_pt={"top": 36},
+                ),
+            ],
+        ),
+    ],
+)
+def test_word_edit_out_of_range_locator_fails_without_output(
+    tmp_path: Path,
+    plan: WordEditPlan,
+) -> None:
+    source = tmp_path / "source.docx"
+    output = tmp_path / "edited.docx"
+    _make_docx(source)
+
+    with pytest.raises(WordEditError) as excinfo:
+        edit_word_document(
+            source,
+            output,
+            workspace_root=tmp_path,
+            plan=plan,
+        )
+
+    assert excinfo.value.code == "INVALID_LOCATOR"
+    assert not output.exists()
 
 
 def test_word_format_refreshes_fields_and_toc_through_injected_com_gate(
