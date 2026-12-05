@@ -2,7 +2,7 @@
 
 import hashlib
 import io
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -58,10 +58,17 @@ class EditPublishFixture:
     staged_output: Path
     valid_bytes: bytes
 
-    def publish(self):
+    def publish(self, summary="edited.docx", execution_spec=None):
+        context = self.context
+        if execution_spec is not None:
+            request = replace(
+                self.context.request,
+                execution_spec=execution_spec,
+            )
+            context = replace(self.context, request=request)
         result = ToolResult(
             status="succeeded",
-            summary="edited.docx",
+            summary=summary,
             output_path=self.staged_output,
             output_format=SupportedFormat.DOCX,
             validation_expected={"contains": ["Published content"]},
@@ -75,7 +82,7 @@ class EditPublishFixture:
                 ],
             },
         )
-        return self.publisher.publish_edit(self.context, result)
+        return self.publisher.publish_edit(context, result)
 
     def publish_same_attempt(self):
         self.staged_output.write_bytes(self.valid_bytes)
@@ -395,3 +402,34 @@ def test_publish_edit_cleans_destination_on_db_failure(
     with pytest.raises(RuntimeError):
         fixture.publish()
     assert list((fixture.database.settings.data_dir / "tasks").rglob("*.docx")) == []
+
+
+@pytest.mark.parametrize(
+    ("execution_spec", "expected_label"),
+    [
+        (
+            {"tool": "document.edit", "arguments": {"output_label": "edited.docx"}},
+            "edited.docx",
+        ),
+        ({"tool": "document.edit", "arguments": {}}, "source.docx"),
+    ],
+)
+def test_publish_edit_metadata_output_label_is_path_safe(
+    tmp_path: Path,
+    execution_spec: dict[str, object],
+    expected_label: str,
+) -> None:
+    fixture = make_edit_publish_fixture(tmp_path)
+
+    published = fixture.publish(
+        summary=r"C:\Users\archy\Documents\source.docx",
+        execution_spec=execution_spec,
+    )
+
+    with fixture.database.sessions() as session:
+        artifact = session.get(Artifact, published.artifact_id)
+    assert artifact is not None
+    output_label = artifact.metadata_json["output_label"]
+    assert output_label == expected_label
+    assert "/" not in output_label
+    assert "\\" not in output_label

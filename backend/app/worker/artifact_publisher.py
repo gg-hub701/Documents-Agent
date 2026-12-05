@@ -7,6 +7,7 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
@@ -240,7 +241,10 @@ class ArtifactPublisher:
                         "tool_version": 1,
                         "job_attempt_id": context.request.attempt_id,
                         "plan_sha256": _json_digest(result.plan_json or {}),
-                        "output_label": result.summary,
+                        "output_label": _metadata_output_label(
+                            context,
+                            result.summary,
+                        ),
                     },
                     created_at=self._clock.now(),
                     published_at=self._clock.now(),
@@ -350,9 +354,19 @@ class ArtifactPublisher:
             select(SnapshotRow).where(SnapshotRow.artifact_id == source.id),
         )
 
+
 def _safe_file_name(value: str) -> str:
-    name = Path(value).name.strip()
+    name = value.replace("\\", "/").rsplit("/", 1)[-1].strip()
     return name or "result"
+
+
+def _metadata_output_label(context: ToolContext, summary: str) -> str:
+    arguments = context.request.execution_spec.get("arguments")
+    if isinstance(arguments, dict):
+        output_label = cast("dict[str, object]", arguments).get("output_label")
+        if isinstance(output_label, str) and output_label.strip():
+            return _safe_file_name(output_label)
+    return _safe_file_name(summary)
 
 
 def _json_digest(value: object) -> str:
