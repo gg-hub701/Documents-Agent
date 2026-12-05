@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -41,8 +41,7 @@ import {
 } from './features/conversation/turnAvailability';
 import { JobTimeline } from './features/jobs/JobTimeline';
 import { usePreviewStore } from './features/preview/previewStore';
-import { FileDock } from './features/uploads/FileDock';
-import type { UploadItem } from './features/uploads/FileDockItem';
+import { WelcomeComposer } from './features/conversation/WelcomeComposer';
 import { getTaskDetail } from './lib/api/client';
 import {
   TASK_EVENT_QUERY_KEYS,
@@ -93,20 +92,9 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
   );
   const eventConnection = useTaskEvents(taskId);
   const content = VIEW_CONTENT[activeView];
-  const [uploadIds, setUploadIds] = useState<string[]>([]);
   const [canvasOpen, setCanvasOpen] = useState(false);
+  const [uploadIds, setUploadIds] = useState<string[]>([]);
   const autoOpenedTask = useRef<string | null>(null);
-  const uploadItemsChanged = useCallback((items: UploadItem[]) => {
-    setUploadIds(
-      items
-        .filter(
-          (item) =>
-            !item.localRejected &&
-            item.record?.status === 'validated',
-        )
-        .map((item) => item.record!.upload_id),
-    );
-  }, []);
   const taskQuery = useQuery({
     queryKey: TASK_EVENT_QUERY_KEYS.detail(taskId ?? ''),
     queryFn: () => getTaskDetail(taskId!),
@@ -233,21 +221,8 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
               />
             ) : null}
             {!taskId && activeView === 'conversation' ? (
-              <div className="center-welcome">
-                <p className="center-welcome__statement">
-                  先放文件，
-                  <br />
-                  再说清目标。
-                </p>
-                <p className="center-welcome__lead">
-                  Word、Excel、PPT、PDF 或图片，拖进来即可；随后用左侧的「新建任务」说明你要的结果。
-                </p>
-                <div className="center-welcome__dock">
-                  <FileDock onItemsChange={uploadItemsChanged} />
-                </div>
-                <p className="center-welcome__foot">
-                  原件只读 · 改动另存为新副本 · 验证通过后交付
-                </p>
+              <div className="center-welcome center-welcome--composer">
+                <WelcomeComposer onUploadIdsChange={setUploadIds} />
               </div>
             ) : null}
 

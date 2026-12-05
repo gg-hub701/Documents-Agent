@@ -11,14 +11,31 @@ export function matchesTaskFilter(
   return !isActiveTaskStatus(task.status);
 }
 
-const TIME_FORMATTER = new Intl.DateTimeFormat('zh-CN', {
+const DATE_FORMATTER = new Intl.DateTimeFormat('zh-CN', {
   month: 'numeric',
   day: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit',
 });
 
-export function formatTaskUpdatedAt(value: string): string {
+/** 与原型一致：刚刚 / N 分钟前 / N 小时前 / 昨天 / 月-日。 */
+export function formatTaskUpdatedAt(
+  value: string,
+  now: Date = new Date(),
+): string {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '' : TIME_FORMATTER.format(date);
+  if (Number.isNaN(date.getTime())) return '';
+
+  const diffMs = now.getTime() - date.getTime();
+  const minutes = Math.floor(diffMs / 60000);
+
+  if (minutes < 1) return '刚刚';
+  if (minutes < 60) return `${minutes} 分钟前`;
+
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时前`;
+
+  const days = Math.floor(hours / 24);
+  if (days === 1) return '昨天';
+  if (days < 7) return `${days} 天前`;
+
+  return DATE_FORMATTER.format(date);
 }

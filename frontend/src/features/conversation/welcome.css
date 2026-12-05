@@ -1,0 +1,256 @@
+/**
+ * 新建任务欢迎态的排版。取最初原型的比例：衬线大标题、两行导语、
+ * 四张安静的建议卡、底部一张输入卡。
+ */
+
+.welcome {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 8px 0 4px;
+  text-align: left;
+}
+
+.welcome__kicker {
+  margin: 0 0 14px;
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: .16em;
+  color: color-mix(in srgb, var(--color-text-muted) 76%, transparent);
+}
+
+.welcome__title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 42px;
+  font-weight: 600;
+  line-height: 1.34;
+  letter-spacing: .01em;
+  color: var(--color-text);
+}
+
+.welcome__lead {
+  margin: 20px 0 26px;
+  font-size: 15px;
+  line-height: 1.95;
+  color: var(--color-text-muted);
+}
+
+.welcome__prompts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.welcome__prompt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 13px 15px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-surface) 72%, transparent);
+  color: var(--color-text);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .16s ease, background .16s ease;
+}
+
+.welcome__prompt:hover {
+  border-color: color-mix(in srgb, var(--color-text) 22%, var(--color-border));
+  background: var(--color-surface);
+}
+
+.welcome__prompt-arrow {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: color-mix(in srgb, var(--color-text-muted) 66%, transparent);
+}
+
+.welcome__error {
+  margin: 16px 0 0;
+  font-size: 12px;
+  color: var(--color-danger);
+}
+
+.welcome-composer {
+  margin-top: 22px;
+  padding: 12px 14px 10px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 88%, var(--color-text));
+  border-radius: 16px;
+  background: var(--color-surface);
+  box-shadow: 0 1px 2px rgba(26, 25, 22, .04), 0 10px 26px -20px rgba(26, 25, 22, .5);
+  transition: border-color .16s ease, box-shadow .16s ease;
+}
+
+.welcome-composer:focus-within {
+  border-color: color-mix(in srgb, var(--color-primary) 46%, var(--color-border));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-primary) 12%, transparent);
+}
+
+.welcome-composer__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 4px 3px 9px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-surface-2) 76%, transparent);
+  font-size: 11.5px;
+  color: var(--color-text);
+}
+
+.chip--uploading { opacity: .62; }
+
+.chip--error {
+  border-color: color-mix(in srgb, var(--color-danger) 42%, var(--color-border));
+  color: var(--color-danger);
+}
+
+.chip__name {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip__size,
+.chip__state {
+  font-size: 10.5px;
+  color: var(--color-text-muted);
+}
+
+.chip__state { color: var(--color-danger); }
+
+.chip__remove {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.chip__remove:hover {
+  background: color-mix(in srgb, var(--color-text) 8%, transparent);
+  color: var(--color-text);
+}
+
+.welcome-composer__input {
+  width: 100%;
+  min-height: 52px;
+  max-height: 180px;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.7;
+  resize: none;
+  outline: none;
+}
+
+.welcome-composer__input::placeholder {
+  color: color-mix(in srgb, var(--color-text-muted) 78%, transparent);
+}
+
+.welcome-composer__bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+}
+
+.welcome-composer__attach {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.welcome-composer__attach:hover {
+  background: color-mix(in srgb, var(--color-text) 7%, transparent);
+  color: var(--color-text);
+}
+
+.welcome-composer__count {
+  font-size: 10.5px;
+  color: color-mix(in srgb, var(--color-text-muted) 78%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+
+.welcome-composer__hint {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: color-mix(in srgb, var(--color-text-muted) 66%, transparent);
+}
+
+.welcome-composer__send {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--color-text);
+  color: var(--color-surface);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  transition: opacity .16s ease, transform .16s ease;
+}
+
+.welcome-composer__send:disabled {
+  background: color-mix(in srgb, var(--color-text) 12%, transparent);
+  color: color-mix(in srgb, var(--color-surface) 82%, transparent);
+  cursor: not-allowed;
+}
+
+.welcome-composer__send:not(:disabled):hover {
+  transform: translateY(-1px);
+}
+
+.welcome__foot {
+  margin: 14px 0 0;
+  font-size: 10.5px;
+  letter-spacing: .02em;
+  color: color-mix(in srgb, var(--color-text-muted) 76%, transparent);
+}
+
+@media (max-width: 959px) {
+  .welcome__title { font-size: 30px; }
+
+  .welcome__prompts { grid-template-columns: minmax(0, 1fr); }
+
+  .welcome-composer__hint { display: none; }
+
+  .welcome-composer__send { margin-left: auto; }
+}

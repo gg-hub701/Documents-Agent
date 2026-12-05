@@ -1202,3 +1202,27 @@
 .canvas::-webkit-scrollbar-track {
   background: transparent;
 }
+/* 新建任务欢迎态（原型版）：宽度与文案都由 WelcomeComposer 负责，这里只解除居中容器的限制 */
+.center-welcome--composer {
+  max-width: 720px;
+  align-items: stretch;
+  text-align: left;
+}
+/* 侧栏「新建任务」：原型里是深墨实心按钮 */
+#root .task-sidebar__actions .ant-btn-primary {
+  background: var(--color-text);
+  border-color: var(--color-text);
+  color: var(--color-surface);
+  box-shadow: none;
+}
+
+#root .task-sidebar__actions .ant-btn-primary:hover {
+  background: color-mix(in srgb, var(--color-text) 88%, var(--color-primary));
+  border-color: color-mix(in srgb, var(--color-text) 88%, var(--color-primary));
+  color: var(--color-surface);
+}
+
+#root .task-sidebar__actions .ant-btn-primary:active {
+  background: var(--color-text);
+  border-color: var(--color-text);
+}
