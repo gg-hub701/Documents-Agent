@@ -180,19 +180,22 @@ def build_worker_runner(
     )
     registry.register("word.convert_pdf", {SupportedFormat.DOCX}, document_convert)
     registry.register("ppt.convert_pdf", {SupportedFormat.PPTX}, document_convert)
+    office_gate = OfficeComGate(
+        timeout_seconds=settings.office_render_timeout_seconds,
+    )
     publisher = ArtifactPublisher(
         session_factory=sessions,
         clock=clock,
         data_dir=settings.data_dir,
+        office_gate=office_gate,
+        gateway=gateway,
     )
     executor = CompositeJobExecutor(
         session_factory=sessions,
         clock=clock,
         data_dir=settings.data_dir,
         gateway=gateway,
-        office_gate=OfficeComGate(
-            timeout_seconds=settings.office_render_timeout_seconds,
-        ),
+        office_gate=office_gate,
         registry=registry,
         publisher=publisher,
         legacy_read=legacy_read,

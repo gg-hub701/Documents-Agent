@@ -631,6 +631,50 @@ async def test_worker_reads_pdf_end_to_end(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_worker_uses_ocr_for_a_scanned_pdf(tmp_path: Path) -> None:
+    fixture = make_worker_env(
+        tmp_path,
+        file_name="scan.pdf",
+        file_format="pdf",
+    )
+    document = pymupdf.open()
+    document.new_page(width=300, height=240)
+    document.save(fixture.source_path)
+    document.close()
+    fixture.sync_upload_hash()
+    fixture.gateway.set_response(
+        ModelOperation.UNDERSTAND,
+        intent_payload(file_ids=(fixture.file_id,)),
+    )
+    fixture.gateway.set_response(
+        ModelOperation.VISION,
+        {
+            "pages": [
+                {
+                    "page_number": 1,
+                    "text": "Scanned invoice total 42",
+                    "confidence": 0.91,
+                },
+            ],
+        },
+    )
+
+    result = await fixture.runner.run_once()
+
+    assert result.turn_status is TurnStatus.WARNING
+    with fixture.database.sessions() as session:
+        answer = session.scalar(
+            select(Message).where(Message.role == "assistant"),
+        )
+        snapshot = session.scalar(select(SnapshotRow))
+    assert answer is not None
+    assert "Scanned invoice total 42" in answer.content
+    assert "page:1" in answer.content
+    assert snapshot is not None
+    assert "PDF_OCR_APPLIED:1" in snapshot.metadata_json["warnings"]
+
+
+@pytest.mark.asyncio
 async def test_worker_converts_docx_to_pdf_and_publishes(tmp_path: Path) -> None:
     gate = PdfWritingGate()
     fixture = make_worker_env(

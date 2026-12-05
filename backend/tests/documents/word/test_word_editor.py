@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from docx import Document
-from docx.shared import Pt
+from docx.shared import Pt, RGBColor
 from PIL import Image
 from pydantic import ValidationError
 
@@ -345,3 +345,119 @@ def test_word_format_refreshes_fields_and_toc_through_injected_com_gate(
     assert len(calls) == 1
     assert calls[0][1] == output
     assert output.is_file()
+
+
+def test_word_format_applies_color_indentation_and_page_break(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.docx"
+    output = tmp_path / "formatted.docx"
+    _make_docx(source)
+
+    edit_word_document(
+        source,
+        output,
+        workspace_root=tmp_path,
+        plan=WordEditPlan(
+            operations=[
+                WordEditOperation(
+                    operation="format_paragraph",
+                    locator={"part": "body", "paragraph_index": 1},
+                    font_color="FF0000",
+                    first_line_indent_pt=18,
+                    left_indent_pt=24,
+                    right_indent_pt=12,
+                    page_break_before=True,
+                ),
+            ],
+        ),
+    )
+
+    edited = Document(output)
+    paragraph = edited.paragraphs[1]
+    assert paragraph.paragraph_format.first_line_indent == Pt(18)
+    assert paragraph.paragraph_format.left_indent == Pt(24)
+    assert paragraph.paragraph_format.right_indent == Pt(12)
+    assert paragraph.paragraph_format.page_break_before is True
+    assert all(
+        run.font.color.rgb == RGBColor(0xFF, 0x00, 0x00)
+        for run in paragraph.runs
+    )
+
+
+def test_word_inserts_and_deletes_paragraphs_without_touching_other_text(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.docx"
+    output = tmp_path / "paragraphs.docx"
+    _make_docx(source)
+
+    edit_word_document(
+        source,
+        output,
+        workspace_root=tmp_path,
+        plan=WordEditPlan(
+            operations=[
+                WordEditOperation(
+                    operation="insert_paragraph",
+                    locator={"part": "body", "paragraph_index": 1},
+                    text="Inserted paragraph",
+                ),
+                WordEditOperation(
+                    operation="delete_paragraph",
+                    locator={"part": "body", "paragraph_index": 2},
+                ),
+            ],
+        ),
+    )
+
+    edited = Document(output)
+    assert [paragraph.text for paragraph in edited.paragraphs[:3]] == [
+        "Keep heading",
+        "Inserted paragraph",
+        "",
+    ]
+    assert "Old body second run" not in "\n".join(
+        paragraph.text for paragraph in edited.paragraphs
+    )
+
+
+def test_word_inserts_and_deletes_table_rows(tmp_path: Path) -> None:
+    source = tmp_path / "source.docx"
+    output = tmp_path / "table-rows.docx"
+    _make_docx(source)
+
+    edit_word_document(
+        source,
+        output,
+        workspace_root=tmp_path,
+        plan=WordEditPlan(
+            operations=[
+                WordEditOperation(
+                    operation="insert_table_row",
+                    locator={
+                        "part": "body",
+                        "table_index": 0,
+                        "row": 0,
+                    },
+                    row_values=["new left", "new right"],
+                ),
+                WordEditOperation(
+                    operation="delete_table_row",
+                    locator={
+                        "part": "body",
+                        "table_index": 0,
+                        "row": 1,
+                    },
+                ),
+            ],
+        ),
+    )
+
+    edited = Document(output)
+    table = edited.tables[0]
+    assert len(table.rows) == 1
+    assert [cell.text for cell in table.rows[0].cells] == [
+        "new left",
+        "new right",
+    ]

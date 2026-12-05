@@ -6,7 +6,7 @@
 
 - 已完成 FastAPI、React/Vite、SQLite、Alembic 和 OpenAPI 基础。
 - 已完成本地配置、数据目录守卫、健康检查、结构化 JSON 日志、上传 API 和任务 API。
-- BE3 的 PDF/Word/Excel/PPT 读取与编辑、Office COM 渲染和 PDF/Office/XLSX 预览已实现；Agent DAG、转换注册表、模板、生成和完整前端工作台仍在后续任务中接入。
+- BE3 的 PDF/Word/Excel/PPT 读取与编辑、扫描 PDF 视觉 OCR、Office COM 渲染与视觉检查、PDF/Office/XLSX 预览已实现；Agent DAG、转换注册表、模板、生成和完整前端工作台仍在后续任务中接入。
 
 产品需求、技术设计和任务拆分分别以 [Requirements.md](Requirements.md)、[Design.md](Design.md) 和 [tasks.md](tasks.md) 为准。
 

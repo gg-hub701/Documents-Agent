@@ -8,6 +8,7 @@ to select from, and every candidate carries the evidence that produced it.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 from uuid import UUID
 
 from app.agent.intent import FileRoleCandidate
@@ -41,6 +42,7 @@ class FileProfile:
     sha256: str
     size_bytes: int
     preflight: UploadPreflight
+    source_kind: Literal["uploaded_file", "artifact"] = "uploaded_file"
 
 
 def profile_from_uploaded_file(
@@ -65,6 +67,27 @@ def profile_from_uploaded_file(
         sha256=sha256,
         size_bytes=size_bytes,
         preflight=UploadPreflight.model_validate(preflight_json),
+    )
+
+
+def profile_from_artifact(
+    *,
+    artifact_id: str,
+    file_name: str | None,
+    file_format: str,
+    sha256: str,
+    size_bytes: int,
+) -> FileProfile:
+    """Build the same path-free profile for a selected published artifact."""
+
+    return FileProfile(
+        file_id=UUID(artifact_id),
+        original_name=file_name or f"{artifact_id}.{file_format}",
+        format=SupportedFormat(file_format),
+        sha256=sha256,
+        size_bytes=size_bytes,
+        preflight=UploadPreflight(),
+        source_kind="artifact",
     )
 
 

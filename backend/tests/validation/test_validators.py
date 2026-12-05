@@ -14,6 +14,7 @@ from app.validation import (
     register_default_validators,
 )
 from docx import Document
+from docx.shared import Pt, RGBColor
 from openpyxl import Workbook
 from openpyxl.chart import PieChart, Reference
 from PIL import Image
@@ -178,3 +179,64 @@ def test_file_reopen_failure_prevents_false_success(tmp_path: Path) -> None:
 
     assert report.status == "failed"
     assert "FILE_REOPEN_FAILED" in _codes(report)
+
+
+def test_docx_validation_rejects_mismatched_run_and_paragraph_formatting(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "formatted.docx"
+    document = Document()
+    paragraph = document.add_paragraph("Formatted")
+    run = paragraph.runs[0]
+    run.font.color.rgb = RGBColor(0xFF, 0x00, 0x00)
+    run.font.bold = True
+    paragraph.paragraph_format.left_indent = Pt(12)
+    document.save(str(source))
+
+    report = _run(
+        source,
+        SupportedFormat.DOCX,
+        expected={
+            "formatting": [
+                {
+                    "locator": {"part": "body", "paragraph_index": 0},
+                    "font_color": "0000FF",
+                    "bold": False,
+                    "left_indent_pt": 24,
+                },
+            ],
+        },
+    )
+
+    assert report.status == "failed"
+    assert "DOCX_FORMAT_MISMATCH" in _codes(report)
+
+
+def test_pptx_validation_rejects_mismatched_shape_text_formatting(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "formatted.pptx"
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    shape = slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1))
+    shape.text_frame.text = "Formatted"
+    run = shape.text_frame.paragraphs[0].runs[0]
+    run.font.size = Pt(18)  # type: ignore[assignment]
+    presentation.save(str(source))
+
+    report = _run(
+        source,
+        SupportedFormat.PPTX,
+        expected={
+            "formatting": [
+                {
+                    "slide_index": 0,
+                    "shape_id": int(shape.shape_id),
+                    "font_size_pt": 28,
+                },
+            ],
+        },
+    )
+
+    assert report.status == "failed"
+    assert "PPTX_FORMAT_MISMATCH" in _codes(report)

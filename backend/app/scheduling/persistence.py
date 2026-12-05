@@ -1,8 +1,9 @@
 """Persist a validated plan as jobs, frozen inputs, dependencies and plan JSON.
 
-Design 10.6 to 10.8 and 5.4 define the storage contract. Only upload inputs get
-frozen hashes here: a `job_artifact` input has no artifact yet, so it is stored
-as a dependency edge and materialised by the executor that owns T59.
+Design 10.6 to 10.8 and 5.4 define the storage contract. Uploaded files and
+already-published baseline artifacts get frozen hashes here; a `job_artifact`
+input has no artifact yet, so it is stored as a dependency edge and materialised
+by the executor that owns T59.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.api.errors import ErrorCode
 from app.api.schemas.tasks import DependencyState, JobStatus
 from app.api.schemas.uploads import SupportedFormat
+from app.infrastructure.db.models.artifact import Artifact
 from app.infrastructure.db.models.job import (
     Job,
     JobDependency,
@@ -65,7 +67,7 @@ class PlanStore:
         plan: ValidatedPlan,
         now: datetime,
     ) -> PersistedPlan:
-        frozen_inputs = self._frozen_input_hashes(task.id, plan)
+        frozen_inputs = self._frozen_inputs(task.id, plan)
         rows: dict[str, Job] = {}
 
         for plan_index, plan_job_id in enumerate(plan.order):
@@ -116,16 +118,17 @@ class PlanStore:
                     ),
                 )
             for ref in plan_job.input_refs:
-                if ref.kind != "uploaded_file":
+                if ref.kind == "job_artifact":
                     continue
+                input_kind, frozen_sha256 = frozen_inputs[(ref.kind, ref.id)]
                 self._session.add(
                     JobInput(
                         job_id=row.id,
-                        input_kind="upload",
+                        input_kind=input_kind,
                         input_id=ref.id,
                         role=ref.role.value,
                         ordinal=ref.ordinal,
-                        frozen_sha256=frozen_inputs[ref.id],
+                        frozen_sha256=frozen_sha256,
                         metadata_json={"planned_from": "plan_compiler"},
                     ),
                 )
@@ -161,41 +164,64 @@ class PlanStore:
             ),
         )
 
-    def _frozen_input_hashes(
+    def _frozen_inputs(
         self,
         task_id: str,
         plan: ValidatedPlan,
-    ) -> Mapping[str, str]:
-        """Freeze every referenced upload hash, rejecting cross-task references."""
+    ) -> Mapping[tuple[str, str], tuple[str, str]]:
+        """Freeze every referenced upload or published artifact."""
 
-        referenced = {
-            ref.id
+        refs = {
+            (ref.kind, ref.id)
             for job in plan.dag.jobs
             for ref in job.input_refs
-            if ref.kind == "uploaded_file"
+            if ref.kind in {"uploaded_file", "artifact"}
         }
-        if not referenced:
+        if not refs:
             return {}
-        uploads = self._session.scalars(
-            select(UploadedFile).where(UploadedFile.id.in_(referenced)),
-        ).all()
-        hashes: dict[str, str] = {}
-        for uploaded in uploads:
-            if uploaded.task_id != task_id:
-                raise PlanValidationError(
-                    ErrorCode.JOB_INPUT_UNAVAILABLE,
-                    "计划引用了其他任务的文件",
-                    details={"file_id": uploaded.id},
+        upload_ids = {ref_id for kind, ref_id in refs if kind == "uploaded_file"}
+        artifact_ids = {ref_id for kind, ref_id in refs if kind == "artifact"}
+        frozen: dict[tuple[str, str], tuple[str, str]] = {}
+        if upload_ids:
+            uploads = self._session.scalars(
+                select(UploadedFile).where(UploadedFile.id.in_(upload_ids)),
+            ).all()
+            for uploaded in uploads:
+                if uploaded.task_id != task_id:
+                    raise PlanValidationError(
+                        ErrorCode.JOB_INPUT_UNAVAILABLE,
+                        "计划引用了其他任务的文件",
+                        details={"file_id": uploaded.id},
+                    )
+                frozen[("uploaded_file", uploaded.id)] = (
+                    "upload",
+                    uploaded.sha256,
                 )
-            hashes[uploaded.id] = uploaded.sha256
-        missing = sorted(referenced - set(hashes))
+        if artifact_ids:
+            artifacts = self._session.scalars(
+                select(Artifact).where(Artifact.id.in_(artifact_ids)),
+            ).all()
+            for artifact in artifacts:
+                if artifact.task_id != task_id or artifact.state != "published":
+                    raise PlanValidationError(
+                        ErrorCode.JOB_INPUT_UNAVAILABLE,
+                        "计划引用了不可用的基准产物",
+                        details={"artifact_id": artifact.id},
+                    )
+                frozen[("artifact", artifact.id)] = ("artifact", artifact.sha256)
+        missing = sorted(refs - set(frozen))
         if missing:
             raise PlanValidationError(
                 ErrorCode.JOB_INPUT_UNAVAILABLE,
-                "计划引用了不存在的上传文件",
-                details={"missing_file_ids": missing},
+                "计划引用了不存在的输入",
+                details={
+                    "missing_inputs": [
+                        {"kind": kind, "id": ref_id}
+                        for kind, ref_id in missing
+                    ],
+                },
             )
-        return hashes
+        return frozen
 
 
 def _depends_on(plan: ValidatedPlan, plan_job_id: str) -> tuple[str, ...]:

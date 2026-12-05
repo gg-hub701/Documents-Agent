@@ -88,6 +88,7 @@ class UnderstandContext:
         candidates = detect_role_candidates(profile)
         return {
             "file_id": str(profile.file_id),
+            "source_kind": profile.source_kind,
             "name": profile.original_name,
             "format": profile.format.value,
             "size_bytes": profile.size_bytes,

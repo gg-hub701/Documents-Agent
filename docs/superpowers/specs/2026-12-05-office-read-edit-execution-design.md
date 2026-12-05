@@ -6,14 +6,14 @@
 | 日期 | 2026-12-05 |
 | 负责人 | BE2、BE3、BE4 |
 | 上游文档 | `Design.md` v1.1、`tasks.md` v1.0 |
-| 覆盖范围 | DOCX、XLSX、PPTX 读取与编辑 |
+| 覆盖范围 | DOCX、XLSX、PPTX、PDF 读取；DOCX、XLSX、PPTX 编辑 |
 | 代码边界 | `backend/app/worker/`、`backend/app/documents/`、`backend/app/validation/`、`backend/app/infrastructure/db/` |
 
 ## 1. 目标与非目标
 
 本设计把已有 Office 读取器和编辑器接入真实 Worker 执行链，使以下 Job 可以从规划、执行、验证到结果交付完整运行：
 
-1. `document.read` 读取 DOCX、XLSX、PPTX。
+1. `document.read` 读取 DOCX、XLSX、PPTX、PDF。
 2. `document.edit` 编辑 DOCX。
 3. `document.edit` 转换 XLSX。
 4. `document.edit` 编辑或重排 PPTX。
@@ -22,9 +22,9 @@
 
 非目标：
 
-- 不接入 PDF 读取或编辑。
+- 不接入 PDF 编辑、合并、重建或页面重排；PDF 只读，并支持扫描页视觉 OCR。
 - 不接入 `template.generate`、`document.generate`、`document.convert`、`image.compose`。
-- 不开放 PowerPoint `add_picture`，因为当前计划没有可靠的图片 artifact 输入链。
+- 不开放 PowerPoint 新增图片；已有图片只支持通过形状操作调整位置和尺寸。
 - 不实现修复循环、硬超时和完整预算控制，这些继续由 T61 承担。
 - 不改变 Plan Compiler 的现有工具名和 Job DAG 契约。
 
@@ -38,9 +38,7 @@
 
 ```text
 document.read -> txt/md/csv legacy read executor
-document.read -> docx OfficeReadHandler
-document.read -> xlsx OfficeReadHandler
-document.read -> pptx OfficeReadHandler
+document.read -> docx/xlsx/pptx/pdf OfficeReadHandler
 document.edit -> word.edit
 document.edit -> excel.transform
 document.edit -> ppt.edit
@@ -60,7 +58,7 @@ ppt.edit
 ppt.layout
 ```
 
-其中 PDF 条目只保留在元数据注册表中，本批执行器对其返回不支持的稳定错误，不把未实现能力伪装为可用。
+PDF 读取使用文本层解析；无文本层页面通过视觉模型 OCR 回填。PDF 编辑仍不注册。
 
 ### 2.2 编辑计划在执行时生成
 
@@ -204,6 +202,10 @@ evidence
 | DOCX | `read_word_snapshot` |
 | XLSX | `read_excel_snapshot` |
 | PPTX | `read_powerpoint_snapshot` |
+| PDF | `read_pdf_snapshot` + `enrich_pdf_snapshot_with_ocr` |
+
+PDF 无文本页通过视觉模型 OCR 回填；OCR 块保留页码、阅读顺序、置信度和
+`ocr=true` 属性。
 
 ### 5.2 快照持久化
 
@@ -269,14 +271,20 @@ data/tasks/{task_id}/snapshots/{snapshot_id}.json
 
 ### 6.2 DOCX
 
-允许现有 `WordEditOperation` 的四类操作：
+允许以下 `WordEditOperation`：
 
 - `replace_paragraph`
 - `format_paragraph`
+- `insert_paragraph`
+- `delete_paragraph`
 - `replace_cell`
+- `insert_table_row`
+- `delete_table_row`
 - `set_margins`
 
-调用 `edit_word_document`。Plan 的 `refresh_fields` 可由计划设置；为 true 时注入共享 `OfficeComGate`。
+`format_paragraph` 支持字体、字号、颜色、粗体、斜体、下划线、对齐、行距、
+段前段后、首行/左右缩进和段前分页。调用 `edit_word_document`。Plan 的
+`refresh_fields` 可由计划设置；为 true 时注入共享 `OfficeComGate`。
 
 验证预期包含替换后的文本，并至少运行：
 
@@ -285,15 +293,19 @@ data/tasks/{task_id}/snapshots/{snapshot_id}.json
 
 ### 6.3 XLSX
 
-允许现有 `ExcelOperation` 的七类操作：
+允许以下 `ExcelOperation`：
 
 - `clean_whitespace`
+- `convert_column_type`
 - `drop_duplicates`
 - `fill_missing`
 - `filter_rows`
 - `sort_rows`
 - `group_summary`
+- `fill_formula`
 - `add_bar_chart`
+- `add_line_chart`
+- `add_pie_chart`
 
 调用 `transform_excel_document`。模型 Plan 中不得包含外部工作簿或文件路径。需要重算时注入共享 `OfficeComGate.recalculate_excel`。
 
@@ -307,17 +319,22 @@ data/tasks/{task_id}/snapshots/{snapshot_id}.json
 允许以下 `PowerPointEditOperation`：
 
 - `replace_shape_text`
+- `replace_table_cell`
 - `format_shape`
 - `move_shape`
 - `align_shape`
+- `distribute_shapes`
 - `set_notes`
 - `add_slide`
+- `duplicate_slide`
 - `delete_shape`
 - `delete_slide`
 - `reorder_slides`
 - `set_theme_font`
+- `set_theme_colors`
 
-`add_picture` 在本批明确拒绝，错误码为 `EDIT_OPERATION_UNSUPPORTED`。模型输出包含非空 `image_path` 时同样拒绝，防止路径泄漏。
+PPT 图片修改限定为通过 `move_shape` 调整已有图片位置；公开计划不包含
+新增图片或文件路径字段。
 
 调用 `edit_powerpoint_document`。验证至少运行：
 
@@ -400,26 +417,28 @@ output_label
 
 ### 9.1 注册表
 
-- `document.read` 对 DOCX、XLSX、PPTX 解析到 Office 读取 handler。
+- `document.read` 对 DOCX、XLSX、PPTX、PDF 解析到 Office 读取 handler。
 - `document.edit` 对三种格式解析到正确编辑器。
 - 未知工具返回 `TOOL_NOT_REGISTERED`。
-- PDF 工具不会误路由到 Office handler。
+- PDF 读取按页解析文本层，并对无文本页进入 OCR 分支。
 
 ### 9.2 读取
 
 - DOCX 读取写入快照、内容块、回答、locator 和 passed 验证。
 - XLSX 读取覆盖单元格、工作表和图表 locator。
 - PPTX 读取覆盖幻灯片、形状、备注和 warning。
+- PDF OCR 覆盖页码、置信度、批次处理和失败警告。
 - 空文档或 reader warning 产生 warning，不产生伪成功 Artifact。
 - 冻结哈希不一致时不读取。
 
 ### 9.3 编辑
 
-- DOCX 替换段落和表格单元格后输出可重新打开。
-- XLSX 清洗、筛选或汇总后 `expected_cells` 可验证。
-- PPTX 替换文字和重排幻灯片后输出可重新打开。
+- DOCX 替换、插入、删除、颜色、缩进、表格行和页边距后输出可重新打开。
+- XLSX 类型转换、公式填充、筛选、汇总和图表后 `expected_cells` 可验证。
+- PPTX 表格单元格、复制幻灯片、分布、主题色和重排后输出可重新打开。
+- Word/PPT 渲染后的视觉问题能够阻止发布或产生 warning。
 - 模型 Plan Schema 无效时不生成输出。
-- `add_picture` 或 `image_path` 被拒绝。
+- 公开 PPT 计划中的 `add_picture` 或任何 `image_path` 字段被 Schema 拒绝。
 - 源文件哈希在编辑期间变化时输出被删除。
 
 ### 9.4 发布与失败
@@ -454,4 +473,8 @@ output_label
 - Excel 行移动操作遇到公式、图表或 defined name 时沿用现有安全拒绝。
 - Word 字段刷新依赖 Windows Office COM；不可用时明确失败或保留 warning，不伪造刷新成功。
 - PPTX 动画、SmartArt 和复杂对象只读取或保留，不做视觉保真承诺。
+- Word/PPT 视觉验证依赖 Windows Office COM 和视觉模型；不可用时产生
+  `OFFICE_VISUAL_VALIDATION_UNAVAILABLE` warning。
+- PDF OCR 依赖视觉模型；失败时保留文本层结果并产生 `PDF_OCR_UNAVAILABLE`
+  warning。
 - 本批完成后再复用同一发布器接入转换、从零生成和模板生成。

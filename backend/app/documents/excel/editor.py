@@ -9,11 +9,12 @@ import re
 import tempfile
 from collections import defaultdict
 from collections.abc import Callable
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 import openpyxl
-from openpyxl.chart import BarChart, Reference
+from openpyxl.chart import BarChart, LineChart, PieChart, Reference
 from openpyxl.utils import column_index_from_string
 from openpyxl.worksheet.worksheet import Worksheet
 from pydantic import BaseModel, ConfigDict, Field
@@ -31,9 +32,14 @@ ExcelOperationName = Literal[
     "sort_rows",
     "group_summary",
     "add_bar_chart",
+    "add_line_chart",
+    "add_pie_chart",
+    "convert_column_type",
+    "fill_formula",
 ]
 ExcelFilterOperator = Literal["eq", "ne", "contains", "gt", "ge", "lt", "le"]
 ExcelAggregation = Literal["sum", "count", "mean", "min", "max"]
+ExcelTargetType = Literal["text", "integer", "number", "date", "boolean"]
 ExcelRecalculator = Callable[[Path, Path], None]
 
 _CELL_REFERENCE = re.compile(
@@ -65,6 +71,9 @@ class ExcelOperation(BaseModel):
     category_column: str | None = None
     value_columns: list[str] = Field(default_factory=list[str])
     anchor: str = "A1"
+    target_type: ExcelTargetType | None = None
+    formula: str | None = None
+    start_row: int = Field(default=2, ge=2)
 
 
 class ExcelTransformPlan(BaseModel):
@@ -398,10 +407,18 @@ def _group_summary(operation: ExcelOperation, worksheet: Worksheet) -> None:
 
 
 def _add_bar_chart(operation: ExcelOperation, worksheet: Worksheet) -> None:
+    _add_chart(operation, worksheet, BarChart())
+
+
+def _add_chart(
+    operation: ExcelOperation,
+    worksheet: Worksheet,
+    chart: Any,
+) -> None:
     if not operation.title:
         raise ExcelTransformError(
             "INVALID_OPERATION",
-            "add_bar_chart requires title",
+            "chart operation requires title",
         )
     if not operation.category_column or not operation.value_columns:
         raise ExcelTransformError(
@@ -418,7 +435,6 @@ def _add_bar_chart(operation: ExcelOperation, worksheet: Worksheet) -> None:
             "INVALID_OPERATION",
             "Chart worksheet has no data rows",
         )
-    chart = BarChart()
     chart.title = operation.title
     chart.add_data(
         Reference(
@@ -439,6 +455,78 @@ def _add_bar_chart(operation: ExcelOperation, worksheet: Worksheet) -> None:
         ),
     )
     worksheet.add_chart(chart, operation.anchor)
+
+
+def _convert_column_type(
+    operation: ExcelOperation,
+    worksheet: Worksheet,
+) -> list[str]:
+    if operation.column is None or operation.target_type is None:
+        raise ExcelTransformError(
+            "INVALID_OPERATION",
+            "convert_column_type requires column and target_type",
+        )
+    column_index = _required_column(_header_map(worksheet), operation.column)
+    fallback = False
+    for row_index in range(2, worksheet.max_row + 1):
+        cell = worksheet.cell(row_index, column_index)
+        original = cell.value
+        if original is None or original == "":
+            continue
+        try:
+            converted = _convert_value(original, operation.target_type)
+        except (TypeError, ValueError):
+            fallback = True
+            continue
+        cell.value = converted
+        if operation.target_type == "date":
+            cell.number_format = "yyyy-mm-dd"
+    return ["EXCEL_TYPE_CONVERSION_FALLBACK"] if fallback else []
+
+
+def _convert_value(value: Any, target_type: ExcelTargetType) -> Any:
+    if target_type == "text":
+        if isinstance(value, (date, datetime)):
+            return value.isoformat()
+        return str(value)
+    if target_type in {"integer", "number"}:
+        number = float(str(value).strip())
+        if target_type == "integer":
+            if not number.is_integer():
+                raise ValueError("not an integer")
+            return int(number)
+        return int(number) if number.is_integer() else number
+    if target_type == "date":
+        if isinstance(value, datetime):
+            return value
+        if isinstance(value, date):
+            return datetime.combine(value, datetime.min.time())
+        return datetime.fromisoformat(str(value).strip())
+    normalized = str(value).strip().casefold()
+    if normalized in {"true", "1", "yes", "y"}:
+        return True
+    if normalized in {"false", "0", "no", "n"}:
+        return False
+    raise ValueError("not a boolean")
+
+
+def _fill_formula(operation: ExcelOperation, worksheet: Worksheet) -> None:
+    if operation.column is None or not operation.formula:
+        raise ExcelTransformError(
+            "INVALID_OPERATION",
+            "fill_formula requires column and formula",
+        )
+    if not operation.formula.startswith("="):
+        raise ExcelTransformError(
+            "INVALID_OPERATION",
+            "fill_formula formula must start with '='",
+        )
+    column_index = _required_column(_header_map(worksheet), operation.column)
+    for row_index in range(operation.start_row, worksheet.max_row + 1):
+        worksheet.cell(row_index, column_index).value = operation.formula.replace(
+            "{row}",
+            str(row_index),
+        )
 
 
 def _verify_chart_references(path: Path) -> list[str]:
@@ -556,6 +644,7 @@ def transform_excel_document(
     workbook: openpyxl.Workbook | None = None
     try:
         workbook = openpyxl.load_workbook(source, data_only=False)
+        operation_warnings: list[str] = []
         for operation in plan.operations:
             worksheet = _worksheet(workbook, operation.sheet)
             if operation.operation == "clean_whitespace":
@@ -575,6 +664,14 @@ def transform_excel_document(
                 _group_summary(operation, worksheet)
             elif operation.operation == "add_bar_chart":
                 _add_bar_chart(operation, worksheet)
+            elif operation.operation == "add_line_chart":
+                _add_chart(operation, worksheet, LineChart())
+            elif operation.operation == "add_pie_chart":
+                _add_chart(operation, worksheet, PieChart())
+            elif operation.operation == "convert_column_type":
+                operation_warnings.extend(_convert_column_type(operation, worksheet))
+            elif operation.operation == "fill_formula":
+                _fill_formula(operation, worksheet)
 
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
@@ -599,7 +696,12 @@ def transform_excel_document(
             edited_path = None
 
         _verify_expected_cells(output, plan.expected_cells)
-        warnings = _verify_chart_references(output)
+        warnings = sorted(
+            {
+                *_verify_chart_references(output),
+                *operation_warnings,
+            },
+        )
         formula_cache_verified = _formula_caches_complete(output) if recalculate else False
         if recalculate and not formula_cache_verified:
             raise ExcelTransformError(

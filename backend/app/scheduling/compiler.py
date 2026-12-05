@@ -80,6 +80,7 @@ class CompileInput:
     intent: Intent
     files: tuple[FileProfile, ...]
     roles: Mapping[UUID, FileRole]
+    base_files: tuple[FileProfile, ...] = ()
 
 
 class PlanCompiler:
@@ -153,7 +154,8 @@ class PlanCompiler:
     def _read_job(self, request: CompileInput, kinds: set[TaskKind]) -> PlanJob | None:
         if TaskKind.READ not in kinds:
             return None
-        if not request.files:
+        selected = request.base_files or request.files
+        if not selected:
             raise PlanValidationError(
                 ErrorCode.JOB_INPUT_UNAVAILABLE,
                 "读取任务需要至少一个输入文件",
@@ -163,7 +165,7 @@ class PlanCompiler:
             job_id="read-1",
             job_type=JobType.READ,
             goal=request.intent.goal,
-            input_refs=self._uploaded_refs(request, request.files),
+            input_refs=self._file_refs(request, selected),
             depends_on=[],
             output=None,
             operation=PlanOperation(
@@ -181,7 +183,7 @@ class PlanCompiler:
     ) -> list[PlanJob]:
         if TaskKind.EDIT not in kinds:
             return []
-        candidates = tuple(
+        candidates = request.base_files or tuple(
             profile
             for profile in request.files
             if request.roles[profile.file_id]
@@ -216,7 +218,11 @@ class PlanCompiler:
                     job_id=job_id,
                     job_type=JobType.EDIT,
                     goal=request.intent.goal,
-                    input_refs=self._uploaded_refs(request, (candidate,)),
+                    input_refs=self._file_refs(
+                        request,
+                        (candidate,),
+                        default_role=FileRole.SOURCE_FILE,
+                    ),
                     output=PlanOutput(
                         format=output.format,
                         artifact_slot=f"{job_id}-output",
@@ -530,7 +536,7 @@ class PlanCompiler:
 
             matching = tuple(
                 profile
-                for profile in request.files
+                for profile in (request.base_files or request.files)
                 if profile.format is target.source_format
             )
             if not matching:
@@ -543,7 +549,7 @@ class PlanCompiler:
                     },
                 )
             for profile in matching:
-                job = self._convert_from_upload(
+                job = self._convert_from_file(
                     job_id=f"convert-{next_index}",
                     target=target,
                     request=request,
@@ -555,7 +561,7 @@ class PlanCompiler:
                 added.append(job)
         return added
 
-    def _convert_from_upload(
+    def _convert_from_file(
         self,
         job_id: str,
         target: ConversionTarget,
@@ -567,7 +573,7 @@ class PlanCompiler:
             job_id=job_id,
             job_type=JobType.CONVERT,
             goal=f"将 {target.source_format.value} 转换为 {target.target_format.value}",
-            input_refs=self._uploaded_refs(request, (profile,)),
+            input_refs=self._file_refs(request, (profile,)),
             depends_on=[],
             output=PlanOutput(
                 format=target.target_format,
@@ -644,6 +650,27 @@ class PlanCompiler:
                 kind="uploaded_file",
                 id=str(profile.file_id),
                 role=request.roles[profile.file_id],
+                ordinal=ordinal,
+            )
+            for ordinal, profile in enumerate(profiles)
+        ]
+
+    @staticmethod
+    def _file_refs(
+        request: CompileInput,
+        profiles: tuple[FileProfile, ...],
+        *,
+        default_role: FileRole | None = None,
+    ) -> list[PlanInputRef]:
+        return [
+            PlanInputRef(
+                kind=(
+                    "artifact"
+                    if profile.source_kind == "artifact"
+                    else "uploaded_file"
+                ),
+                id=str(profile.file_id),
+                role=default_role or request.roles[profile.file_id],
                 ordinal=ordinal,
             )
             for ordinal, profile in enumerate(profiles)

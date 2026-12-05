@@ -28,11 +28,13 @@ from app.infrastructure.db.models.upload import (
 from app.infrastructure.db.models.upload import (
     DocumentSnapshot as SnapshotRow,
 )
+from app.infrastructure.model_gateway import ModelGateway
 from app.infrastructure.paths import resolve_relative_path
 from app.validation import ValidationContext, register_default_validators
 from app.validation.models import ValidationCheck, ValidationReport
 from app.validation.pipeline import ValidationPipeline
 from app.validation.store import ValidationStore
+from app.validation.validators import OfficeVisualValidator
 from app.worker.edit_plan_audit import edit_plan_audit
 from app.worker.tool_registry import (
     ResolvedInput,
@@ -68,10 +70,14 @@ class ArtifactPublisher:
         session_factory: sessionmaker[Session],
         clock: Clock,
         data_dir: Path,
+        office_gate: object | None = None,
+        gateway: ModelGateway | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._clock = clock
         self._data_dir = data_dir
+        self._office_gate = office_gate
+        self._gateway = gateway
 
     def persist_read(
         self,
@@ -202,7 +208,12 @@ class ArtifactPublisher:
         output_format = result.output_format
         if output is None or output_format is None:
             raise ValueError("edit result requires output_path and output_format")
-        report = ValidationPipeline(register_default_validators()).run(
+        validators = list(register_default_validators())
+        if self._office_gate is not None and self._gateway is not None:
+            validators.append(
+                OfficeVisualValidator(self._office_gate, self._gateway),
+            )
+        report = ValidationPipeline(validators).run(
             ValidationContext(
                 path=output,
                 file_format=output_format,

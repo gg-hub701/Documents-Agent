@@ -21,12 +21,17 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.agent.intent import Intent, SuggestedAnswer
-from app.agent.roles import FileProfile, profile_from_uploaded_file
+from app.agent.roles import (
+    FileProfile,
+    profile_from_artifact,
+    profile_from_uploaded_file,
+)
 from app.agent.understand import UnderstandRequest, UnderstandService
 from app.api.errors import ErrorCode
 from app.api.schemas.tasks import DependencyState, JobStatus, TaskStatus, TurnStatus
 from app.api.schemas.uploads import FileRole
 from app.infrastructure.clock import Clock
+from app.infrastructure.db.models.artifact import Artifact
 from app.infrastructure.db.models.job import Job
 from app.infrastructure.db.models.task import Clarification, Task, TaskTurn
 from app.infrastructure.db.models.upload import UploadedFile
@@ -108,7 +113,9 @@ class TurnOrchestrator:
         task.updated_at = now
         self._session.flush()
 
-        files = self._uploaded_files(task.id)
+        uploaded_files = self._uploaded_files(task.id)
+        base_files = self._base_files(task.id, turn, uploaded_files)
+        files = _merge_files(uploaded_files, base_files)
         outcome = await self._understand.understand(
             UnderstandRequest(
                 instruction=turn.instruction,
@@ -136,6 +143,7 @@ class TurnOrchestrator:
                 intent=outcome.intent,
                 files=files,
                 roles=dict(outcome.roles),
+                base_files=base_files,
             ),
         )
         persisted = PlanStore(self._session).persist(
@@ -190,6 +198,66 @@ class TurnOrchestrator:
             )
             for row in rows
         )
+
+    def _base_files(
+        self,
+        task_id: str,
+        turn: TaskTurn,
+        uploaded_files: tuple[FileProfile, ...],
+    ) -> tuple[FileProfile, ...]:
+        raw_refs = turn.constraints_json.get("base_refs")
+        if not isinstance(raw_refs, list):
+            return ()
+        uploaded_by_id = {
+            str(profile.file_id): profile for profile in uploaded_files
+        }
+        resolved: list[FileProfile] = []
+        seen: set[str] = set()
+        for raw_ref in cast(list[object], raw_refs):
+            if not isinstance(raw_ref, dict):
+                continue
+            ref = cast(dict[object, object], raw_ref)
+            kind = str(ref.get("kind", ""))
+            ref_id = str(ref.get("id", ""))
+            if not ref_id or ref_id in seen:
+                continue
+            seen.add(ref_id)
+            if kind == "uploaded_file":
+                profile = uploaded_by_id.get(ref_id)
+                if profile is None:
+                    raise DomainError(
+                        ErrorCode.JOB_INPUT_UNAVAILABLE,
+                        "基准文件不属于当前任务",
+                    )
+                resolved.append(profile)
+                continue
+            if kind != "artifact":
+                continue
+            artifact = self._session.get(Artifact, ref_id)
+            if (
+                artifact is None
+                or artifact.task_id != task_id
+                or artifact.state != "published"
+            ):
+                raise DomainError(
+                    ErrorCode.JOB_INPUT_UNAVAILABLE,
+                    "基准产物不可用",
+                )
+            configured_name = artifact.metadata_json.get("file_name")
+            resolved.append(
+                profile_from_artifact(
+                    artifact_id=artifact.id,
+                    file_name=(
+                        str(configured_name)
+                        if isinstance(configured_name, str) and configured_name
+                        else None
+                    ),
+                    file_format=artifact.format,
+                    sha256=artifact.sha256,
+                    size_bytes=artifact.size_bytes,
+                ),
+            )
+        return tuple(resolved)
 
     def _persist_intent(
         self,
@@ -387,6 +455,16 @@ def _turn_status_for(entries: tuple[JobPlanEntry, ...]) -> TurnStatus:
         return TurnStatus.FAILED
     ready = any(entry.dependency_state is DependencyState.READY for entry in entries)
     return TurnStatus.RUNNING if ready else TurnStatus.WAITING_DEPENDENCY
+
+
+def _merge_files(
+    uploaded_files: tuple[FileProfile, ...],
+    base_files: tuple[FileProfile, ...],
+) -> tuple[FileProfile, ...]:
+    merged = {str(profile.file_id): profile for profile in uploaded_files}
+    for profile in base_files:
+        merged.setdefault(str(profile.file_id), profile)
+    return tuple(merged.values())
 
 
 _JSON_VALUE: TypeAdapter[JsonValue] = TypeAdapter(JsonValue)

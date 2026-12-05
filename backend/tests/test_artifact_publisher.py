@@ -20,7 +20,7 @@ from app.infrastructure.db.models.upload import (
 from app.infrastructure.db.models.upload import (
     DocumentSnapshot as SnapshotRow,
 )
-from app.infrastructure.model_gateway import FakeModelGateway
+from app.infrastructure.model_gateway import FakeModelGateway, ModelOperation
 from app.infrastructure.office.gate import OfficeComGate
 from app.worker.artifact_publisher import ArtifactPublisher
 from app.worker.executor import JobExecutionRequest
@@ -597,3 +597,45 @@ def test_publish_edit_metadata_output_label_is_path_safe(
     assert output_label == expected_label
     assert "/" not in output_label
     assert "\\" not in output_label
+
+
+def test_publish_edit_runs_visual_validator_when_dependencies_are_available(
+    tmp_path: Path,
+) -> None:
+    fixture = make_edit_publish_fixture(tmp_path)
+
+    class Gate:
+        def render_word_to_pdf(
+            self,
+            source_path: str | Path,
+            output_path: str | Path,
+            workspace_root: str | Path,
+        ) -> Path:
+            del source_path, workspace_root
+            destination = Path(output_path)
+            import pymupdf
+
+            document = pymupdf.open()
+            page = document.new_page()
+            page.insert_text((72, 72), "rendered")
+            document.save(destination)
+            document.close()
+            return destination
+
+    publisher = ArtifactPublisher(
+        session_factory=fixture.database.sessions,
+        clock=fixed_clock(),
+        data_dir=fixture.database.settings.data_dir,
+        office_gate=Gate(),  # type: ignore[arg-type]
+        gateway=FakeModelGateway(
+            responses={ModelOperation.VISION: {"issues": []}},
+        ),
+    )
+    fixture.publisher = publisher
+    result = fixture.publish()
+    assert result.validation_status == "passed"
+    with fixture.database.sessions() as session:
+        validations = session.scalars(select(ValidationResult)).all()
+    assert any(
+        validation.validator == "office_visual" for validation in validations
+    )

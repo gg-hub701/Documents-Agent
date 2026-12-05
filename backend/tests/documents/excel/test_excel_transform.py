@@ -424,3 +424,132 @@ def test_excel_row_transforms_reject_sheet_local_defined_names(
         )
 
     assert error.value.code == "EXCEL_FORMULA_ROW_TRANSFORM_UNSAFE"
+
+
+def test_excel_converts_column_types_and_reports_fallbacks(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "types-source.xlsx"
+    output = tmp_path / "types-output.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(["value"])
+    sheet.append(["1"])
+    sheet.append(["2.5"])
+    sheet.append(["not-a-number"])
+    workbook.save(source)
+    workbook.close()
+
+    result = transform_excel_document(
+        source,
+        output,
+        workspace_root=tmp_path,
+        plan=ExcelTransformPlan(
+            operations=[
+                ExcelOperation(
+                    operation="convert_column_type",
+                    sheet="Sheet",
+                    column="value",
+                    target_type="number",
+                ),
+            ],
+        ),
+    )
+
+    converted = openpyxl.load_workbook(output, data_only=False)
+    converted_sheet = converted["Sheet"]
+    assert [converted_sheet.cell(row, 1).value for row in range(2, 5)] == [
+        1,
+        2.5,
+        "not-a-number",
+    ]
+    converted.close()
+    assert "EXCEL_TYPE_CONVERSION_FALLBACK" in result.warnings
+
+
+def test_excel_fills_a_formula_down_from_the_start_row(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "formula-fill-source.xlsx"
+    output = tmp_path / "formula-fill-output.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(["value", "double"])
+    sheet.append([1, None])
+    sheet.append([2, None])
+    sheet.append([3, None])
+    workbook.save(source)
+    workbook.close()
+
+    transform_excel_document(
+        source,
+        output,
+        workspace_root=tmp_path,
+        plan=ExcelTransformPlan(
+            operations=[
+                ExcelOperation(
+                    operation="fill_formula",
+                    sheet="Sheet",
+                    column="double",
+                    formula="=A{row}*2",
+                    start_row=2,
+                ),
+            ],
+        ),
+    )
+
+    filled = openpyxl.load_workbook(output, data_only=False)
+    sheet = filled["Sheet"]
+    assert [sheet.cell(row, 2).value for row in range(2, 5)] == [
+        "=A2*2",
+        "=A3*2",
+        "=A4*2",
+    ]
+    filled.close()
+
+
+@pytest.mark.parametrize(
+    ("operation", "chart_type"),
+    [
+        ("add_line_chart", "LineChart"),
+        ("add_pie_chart", "PieChart"),
+    ],
+)
+def test_excel_adds_additional_basic_chart_types(
+    tmp_path: Path,
+    operation: str,
+    chart_type: str,
+) -> None:
+    source = tmp_path / f"{operation}-source.xlsx"
+    output = tmp_path / f"{operation}-output.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(["category", "value"])
+    sheet.append(["A", 1])
+    sheet.append(["B", 2])
+    workbook.save(source)
+    workbook.close()
+
+    transform_excel_document(
+        source,
+        output,
+        workspace_root=tmp_path,
+        plan=ExcelTransformPlan(
+            operations=[
+                ExcelOperation(
+                    operation=operation,
+                    sheet="Sheet",
+                    title=operation,
+                    category_column="category",
+                    value_columns=["value"],
+                ),
+            ],
+        ),
+    )
+
+    charted = openpyxl.load_workbook(output, data_only=False)
+    assert type(charted["Sheet"]._charts[0]).__name__ == chart_type
+    charted.close()
