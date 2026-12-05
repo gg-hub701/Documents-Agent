@@ -54,6 +54,7 @@ class UnderstandContext:
     limits: PlanLimits
     base_refs: tuple[dict[str, JsonValue], ...] = ()
     previous_goal: str | None = None
+    clarification_answers: tuple[dict[str, JsonValue], ...] = ()
 
     def to_payload(self) -> dict[str, JsonValue]:
         """Build the model-facing payload.
@@ -68,6 +69,7 @@ class UnderstandContext:
             "output_hints": list(self.output_hints),
             "base_refs": list(self.base_refs),
             "previous_goal": self.previous_goal,
+            "clarification_answers": list(self.clarification_answers),
             "files": [self._file_payload(profile) for profile in self.files],
             "untrusted_documents": [
                 document.to_payload() for document in self.documents
@@ -106,6 +108,7 @@ def build_context(
     limits: PlanLimits | None = None,
     base_refs: list[dict[str, JsonValue]] | tuple[dict[str, JsonValue], ...] = (),
     previous_goal: str | None = None,
+    clarification_answers: tuple[dict[str, JsonValue], ...] = (),
 ) -> UnderstandContext:
     resolved_limits = limits or PlanLimits()
     unknown_documents = [
@@ -123,4 +126,5 @@ def build_context(
         limits=resolved_limits,
         base_refs=tuple(base_refs),
         previous_goal=previous_goal,
+        clarification_answers=tuple(clarification_answers),
     )

@@ -116,6 +116,9 @@ class TurnOrchestrator:
                 output_hints=_json_entries(turn.constraints_json.get("output_hints")),
                 base_refs=_json_entries(turn.constraints_json.get("base_refs")),
                 previous_goal=self._previous_goal(turn),
+                clarification_answers=_json_entries(
+                    turn.constraints_json.get("clarification_answers"),
+                ),
             ),
         )
         self._persist_intent(turn, outcome.intent, outcome.assumptions, outcome.roles)

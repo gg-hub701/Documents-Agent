@@ -11,7 +11,13 @@ from uuid import UUID
 
 import pytest
 from app.agent.report import REPORT_MESSAGE_KIND
-from app.api.schemas.tasks import JobStatus, TaskStatus, TurnStatus
+from app.api.schemas.tasks import (
+    DependencyState,
+    JobStatus,
+    TaskStatus,
+    TurnStatus,
+)
+from app.application.tasks import TaskService
 from app.infrastructure.db.models.artifact import Artifact
 from app.infrastructure.db.models.event import ExecutionEvent
 from app.infrastructure.db.models.job import (
@@ -25,6 +31,7 @@ from app.infrastructure.db.models.task import Message, Task, TaskTurn
 from app.infrastructure.db.models.upload import UploadedFile
 from app.infrastructure.model_gateway import FakeModelGateway, ModelOperation
 from app.scheduling.aggregation import aggregate_turn_status
+from app.scheduling.budget import BudgetLimits
 from app.worker.executor import JobExecutionOutcome, JobExecutionRequest
 from app.worker.lease import ClaimedTask, LeaseManager
 from app.worker.read_executor import ReadJobExecutor
@@ -33,6 +40,7 @@ from sqlalchemy import select
 
 from backend.tests.support.agent_fixtures import (
     TestDatabase,
+    clarification_payload,
     create_task_with_turn,
     fixed_clock,
     generation_structure,
@@ -129,7 +137,27 @@ class SlowExecutor(RecordingExecutor):
         return await super().execute(request)
 
 
-def _runner(database, clock, gateway, *, executor=None) -> WorkerRunner:
+class RepairableFailureExecutor(RecordingExecutor):
+    """Fails validation like an edit job, then succeeds after N repairs."""
+
+    def __init__(self, failures: int) -> None:
+        super().__init__()
+        self._remaining = failures
+
+    async def execute(self, request: JobExecutionRequest) -> JobExecutionOutcome:
+        self.requests.append(request)
+        self.completed += 1
+        if self._remaining > 0:
+            self._remaining -= 1
+            return JobExecutionOutcome.failed(
+                "VALIDATION_FAILED",
+                "编辑产物未通过验证",
+                repairable=True,
+            )
+        return JobExecutionOutcome.succeeded("修复后通过验证")
+
+
+def _runner(database, clock, gateway, *, executor=None, budget=None) -> WorkerRunner:
     lease = LeaseManager(database.sessions, clock, worker_id="worker-test")
     return WorkerRunner(
         session_factory=database.sessions,
@@ -137,6 +165,7 @@ def _runner(database, clock, gateway, *, executor=None) -> WorkerRunner:
         gateway=gateway,
         lease=lease,
         executor=executor,
+        budget=budget,
         idle_sleep_seconds=0.0,
     )
 
@@ -214,8 +243,10 @@ def test_open_attempt_uses_persisted_max_after_previous_crash(
         attempt_count=0,
     )
 
-    attempt_id, attempt_no = runner._open_attempt(claimed, ready)
+    opened = runner._open_attempt(claimed, ready)
 
+    assert opened is not None
+    attempt_id, attempt_no = opened
     assert attempt_no == 2
     with database.sessions() as session:
         attempt = session.get(JobAttempt, attempt_id)
@@ -227,6 +258,7 @@ def test_open_attempt_uses_persisted_max_after_previous_crash(
         ).all()
     assert attempt is not None and attempt.attempt_no == 2
     assert job is not None and job.attempt_count == 2
+    assert job.repair_count == 1
     assert list(attempt_numbers) == [1, 2]
 
 
@@ -409,9 +441,7 @@ async def test_reused_plan_reports_persisted_dependency_row_ids(
     assert second.plan is not None
     with database.sessions() as session:
         jobs = session.scalars(
-            select(Job)
-            .where(Job.task_id == task_id)
-            .order_by(Job.plan_index.asc()),
+            select(Job).where(Job.task_id == task_id).order_by(Job.plan_index.asc()),
         ).all()
     assert second.plan.jobs[1].depends_on == (jobs[0].id,)
 
@@ -471,6 +501,123 @@ async def test_clarification_pauses_the_turn(tmp_path: Path) -> None:
     assert task.lease_owner is None
     assert jobs == []
     assert "clarification.required" in _event_types(database, task_id)
+
+
+@pytest.mark.asyncio
+async def test_answer_clarification_resumes_the_same_turn(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    task_id, turn_id, file_ids = create_task_with_turn(
+        database.sessions,
+        instruction="改一下销售额",
+        files=[("sales.xlsx", "xlsx", {})],
+    )
+    clarification_intent = intent_payload(
+        file_ids=(file_ids["sales.xlsx"],),
+        task_kinds=("edit",),
+        selected_role="data_source",
+        clarification=clarification_payload(),
+    )
+    resolved_intent = intent_payload(
+        file_ids=(file_ids["sales.xlsx"],),
+        task_kinds=("read",),
+    )
+    gateway = FakeModelGateway(
+        responses={ModelOperation.UNDERSTAND: [clarification_intent, resolved_intent]},
+    )
+    runner = _runner(database, clock, gateway)
+
+    paused = await runner.run_once()
+    assert paused.plan is not None
+    assert paused.plan.clarification is not None
+    clarification_id = paused.plan.clarification.clarification_id
+
+    with database.sessions() as session:
+        TaskService(session, database.settings).answer_clarification(
+            UUID(task_id),
+            UUID(clarification_id),
+            "按第 1 个工作表修改",
+        )
+
+    resumed = await runner.run_once()
+
+    assert resumed.plan is not None
+    assert resumed.plan.turn_id == turn_id
+    assert [job.plan_job_id for job in resumed.plan.jobs] == ["read-1"]
+    understand_calls = [
+        call for call in gateway.calls if call.operation == ModelOperation.UNDERSTAND
+    ]
+    assert len(understand_calls) == 2
+    assert "clarification_answers" in understand_calls[1].context_keys
+    with database.sessions() as session:
+        turns = session.scalars(
+            select(TaskTurn).where(TaskTurn.task_id == task_id),
+        ).all()
+    assert [turn.id for turn in turns] == [turn_id]
+
+
+@pytest.mark.asyncio
+async def test_answer_clarification_restarts_the_hard_timeout_window(
+    tmp_path: Path,
+) -> None:
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    task_id, turn_id, file_ids = create_task_with_turn(
+        database.sessions,
+        instruction="改一下销售额",
+        files=[("sales.xlsx", "xlsx", {})],
+    )
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.UNDERSTAND: [
+                intent_payload(
+                    file_ids=(file_ids["sales.xlsx"],),
+                    task_kinds=("edit",),
+                    selected_role="data_source",
+                    clarification=clarification_payload(),
+                ),
+                intent_payload(
+                    file_ids=(file_ids["sales.xlsx"],),
+                    task_kinds=("read",),
+                ),
+            ],
+        },
+    )
+    executor = RecordingExecutor()
+    runner = _runner(
+        database,
+        clock,
+        gateway,
+        executor=executor,
+        budget=BudgetLimits(task_timeout_seconds=900),
+    )
+
+    paused = await runner.run_once()
+    assert paused.plan is not None
+    assert paused.plan.clarification is not None
+    clarification_id = paused.plan.clarification.clarification_id
+
+    # The user takes longer than the hard timeout to answer.
+    with database.sessions() as session:
+        turn = session.get(TaskTurn, turn_id)
+        assert turn is not None
+        started = clock.now() - timedelta(minutes=16)
+        turn.started_at = started
+        session.commit()
+
+    with database.sessions() as session:
+        TaskService(session, database.settings).answer_clarification(
+            UUID(task_id),
+            UUID(clarification_id),
+            "按第 1 个工作表修改",
+        )
+
+    resumed = await runner.run_once()
+
+    # Without restarting the clock the resumed turn would be interrupted and no
+    # job would run (the timeout window is spent while waiting for the user).
+    assert resumed.turn_status is TurnStatus.SUCCEEDED
+    assert len(executor.requests) == 1
 
 
 @pytest.mark.asyncio
@@ -763,9 +910,7 @@ async def test_lease_loss_mid_dispatch_does_not_finalize_the_task(
         task = session.get(Task, task_id)
         turn = session.get(TaskTurn, turn_id)
         jobs = session.scalars(
-            select(Job)
-            .where(Job.task_id == task_id)
-            .order_by(Job.plan_index.asc()),
+            select(Job).where(Job.task_id == task_id).order_by(Job.plan_index.asc()),
         ).all()
 
     assert task is not None
@@ -835,14 +980,9 @@ async def test_read_task_end_to_end_publishes_answer_but_no_artifact(
     answers = [
         row
         for row in messages
-        if row.role == "assistant"
-        and row.metadata_json.get("kind") != REPORT_MESSAGE_KIND
+        if row.role == "assistant" and row.metadata_json.get("kind") != REPORT_MESSAGE_KIND
     ]
-    reports = [
-        row
-        for row in messages
-        if row.metadata_json.get("kind") == REPORT_MESSAGE_KIND
-    ]
+    reports = [row for row in messages if row.metadata_json.get("kind") == REPORT_MESSAGE_KIND]
     assert len(answers) == 1
     assert "[notes.txt line:1-" in answers[0].content
     assert len(reports) == 1
@@ -906,3 +1046,186 @@ async def test_empty_input_read_ends_as_warning_not_success(tmp_path: Path) -> N
     assert job.status == JobStatus.WARNING.value
     assert job.warning_codes_json == ["EMPTY_DOCUMENT"]
     assert artifacts == []
+
+
+@pytest.mark.asyncio
+async def test_job_over_tool_budget_is_failed_without_execution(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    task_id, turn_id, file_ids = create_task_with_turn(
+        database.sessions,
+        files=[("notes.txt", "txt", {})],
+    )
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.UNDERSTAND: intent_payload(
+                file_ids=(file_ids["notes.txt"],),
+            ),
+        },
+    )
+    # First cycle persists the plan; with no executor the Job stays planned.
+    await _runner(database, clock, gateway).run_once()
+
+    with database.sessions() as session:
+        job = session.scalars(select(Job).where(Job.task_id == task_id)).one()
+        job.tool_call_count = 30
+        session.commit()
+        job_id = job.id
+
+    executor = RecordingExecutor()
+    runner = _runner(
+        database,
+        clock,
+        gateway,
+        executor=executor,
+        budget=BudgetLimits(
+            max_model_calls=12,
+            max_tool_calls=30,
+            task_timeout_seconds=900,
+        ),
+    )
+    await runner.run_once()
+
+    assert executor.requests == []
+    with database.sessions() as session:
+        job = session.get(Job, job_id)
+    assert job is not None
+    assert job.status == JobStatus.FAILED.value
+    assert job.error_json is not None
+    assert job.error_json["code"] == "BUDGET_TOOL_EXHAUSTED"
+
+
+@pytest.mark.asyncio
+async def test_hard_timeout_interrupts_unfinished_jobs(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    task_id, turn_id, file_ids = create_task_with_turn(
+        database.sessions,
+        files=[("notes.txt", "txt", {})],
+    )
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.UNDERSTAND: intent_payload(
+                file_ids=(file_ids["notes.txt"],),
+            ),
+        },
+    )
+    await _runner(database, clock, gateway).run_once()
+
+    with database.sessions() as session:
+        turn = session.get(TaskTurn, turn_id)
+        task = session.get(Task, task_id)
+        assert turn is not None and task is not None
+        started = clock.now() - timedelta(seconds=1000)
+        turn.started_at = started
+        task.started_at = started
+        session.commit()
+        job = session.scalars(select(Job).where(Job.task_id == task_id)).one()
+        job_id = job.id
+
+    executor = RecordingExecutor()
+    runner = _runner(
+        database,
+        clock,
+        gateway,
+        executor=executor,
+        budget=BudgetLimits(task_timeout_seconds=900),
+    )
+    result = await runner.run_once()
+
+    assert executor.requests == []
+    with database.sessions() as session:
+        job = session.get(Job, job_id)
+    assert job is not None
+    assert job.status == JobStatus.INTERRUPTED.value
+    assert job.dependency_state == DependencyState.BLOCKED.value
+    assert job.error_json is not None
+    assert job.error_json["code"] == "TASK_TIMEOUT"
+    with database.sessions() as session:
+        turn = session.get(TaskTurn, turn_id)
+    assert turn is not None
+    assert turn.error_json is not None
+    assert turn.error_json["code"] == "TASK_TIMEOUT"
+    assert result.turn_status is TurnStatus.INTERRUPTED
+    assert result.task_status is TaskStatus.INTERRUPTED
+
+
+@pytest.mark.asyncio
+async def test_repairable_failure_runs_repair_rounds_until_success(
+    tmp_path: Path,
+) -> None:
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    task_id, turn_id, file_ids = create_task_with_turn(
+        database.sessions,
+        files=[("notes.txt", "txt", {})],
+    )
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.UNDERSTAND: intent_payload(
+                file_ids=(file_ids["notes.txt"],),
+            ),
+        },
+    )
+    await _runner(database, clock, gateway).run_once()
+
+    executor = RepairableFailureExecutor(failures=2)
+    runner = _runner(
+        database,
+        clock,
+        gateway,
+        executor=executor,
+        budget=BudgetLimits(max_repair_rounds=2),
+    )
+    result = await runner.run_once()
+
+    assert len(executor.requests) == 3
+    assert [request.attempt_no for request in executor.requests] == [1, 2, 3]
+    assert result.turn_status is TurnStatus.SUCCEEDED
+    with database.sessions() as session:
+        job = session.scalars(select(Job).where(Job.task_id == task_id)).one()
+        attempts = session.scalars(
+            select(JobAttempt)
+            .where(JobAttempt.job_id == job.id)
+            .order_by(JobAttempt.attempt_no.asc()),
+        ).all()
+    assert job.status == JobStatus.SUCCEEDED.value
+    assert job.repair_count == 2
+    assert [attempt.attempt_no for attempt in attempts] == [1, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_repair_rounds_are_capped_and_report_the_limit(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    task_id, turn_id, file_ids = create_task_with_turn(
+        database.sessions,
+        files=[("notes.txt", "txt", {})],
+    )
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.UNDERSTAND: intent_payload(
+                file_ids=(file_ids["notes.txt"],),
+            ),
+        },
+    )
+    await _runner(database, clock, gateway).run_once()
+
+    executor = RepairableFailureExecutor(failures=10)
+    runner = _runner(
+        database,
+        clock,
+        gateway,
+        executor=executor,
+        budget=BudgetLimits(max_repair_rounds=1),
+    )
+    result = await runner.run_once()
+
+    assert len(executor.requests) == 2
+    assert result.turn_status is TurnStatus.FAILED
+    with database.sessions() as session:
+        job = session.scalars(select(Job).where(Job.task_id == task_id)).one()
+    assert job.status == JobStatus.FAILED.value
+    assert job.repair_count == 1
+    assert job.error_json is not None
+    assert job.error_json["code"] == "REPAIR_LIMIT_EXCEEDED"

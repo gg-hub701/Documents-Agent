@@ -71,6 +71,21 @@ class _LegacyReadExecutor(Protocol):
 _FROZEN_DIGEST = re.compile(r"\A[0-9a-f]{64}\Z")
 
 
+def _model_call_count(gateway: object) -> int:
+    """Best-effort count of model requests made through ``gateway``.
+
+    The OpenAI-compatible adapter records one ``usage`` entry per request and
+    the deterministic test double records one ``calls`` entry, so either list
+    length is a usable per-Job model-call counter.
+    """
+
+    for attribute in ("usage", "calls"):
+        value = getattr(gateway, attribute, None)
+        if isinstance(value, list):
+            return len(cast(list[object], value))
+    return 0
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as source:
@@ -268,6 +283,7 @@ class CompositeJobExecutor:
             office_gate=self._office_gate,
         )
         result: ToolResult | None = None
+        model_calls_before = _model_call_count(self._gateway)
         try:
             result = await handler.execute(context)
             if result.status == "failed":
@@ -289,9 +305,13 @@ class CompositeJobExecutor:
             else:
                 published_edit = self._publisher.publish_edit(context, result)
                 if published_edit.validation_status == "failed":
+                    # Validation failures are the only repair-loop entry point:
+                    # the Job stays schedulable for another attempt until the
+                    # repair round budget is spent.
                     outcome = JobExecutionOutcome.failed(
                         "VALIDATION_FAILED",
                         "编辑产物未通过验证",
+                        repairable=True,
                     )
                 elif (
                     result.status == "warning"
@@ -318,6 +338,10 @@ class CompositeJobExecutor:
             invocation_id,
             outcome,
             duration_ms,
+            model_calls=max(
+                0,
+                _model_call_count(self._gateway) - model_calls_before,
+            ),
             result_json={
                 "summary": outcome.summary,
                 "warning_codes": list(outcome.warning_codes),
@@ -397,6 +421,7 @@ class CompositeJobExecutor:
         *,
         result_json: dict[str, object],
         plan_json: dict[str, object] | None,
+        model_calls: int = 0,
     ) -> None:
         now = self._clock.now()
         audit = edit_plan_audit(plan_json)
@@ -413,6 +438,16 @@ class CompositeJobExecutor:
                     **result_json,
                     **audit,
                 }
+            if model_calls > 0:
+                # The per-Job model budget (Design 5.5) is enforced by the
+                # runner, so every model request made on behalf of this job must
+                # land on the job and attempt counters.
+                job = session.get(Job, request.job_id)
+                attempt = session.get(JobAttempt, request.attempt_id)
+                if job is not None:
+                    job.model_call_count += model_calls
+                if attempt is not None:
+                    attempt.model_call_count += model_calls
             append_event(
                 session,
                 task_id=request.task_id,

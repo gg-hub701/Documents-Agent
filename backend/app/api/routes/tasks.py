@@ -10,6 +10,7 @@ from app.api.dependencies import get_session
 from app.api.errors import AppError, ErrorCode
 from app.api.schemas.common import CursorPage
 from app.api.schemas.tasks import (
+    AnswerClarificationRequest,
     CreateTaskRequest,
     CreateTurnRequest,
     TaskDetail,
@@ -129,6 +130,76 @@ def create_turn(
     except IdempotencyConflictError as exc:
         raise AppError(
             code=ErrorCode.IDEMPOTENCY_CONFLICT,
+            message=str(exc),
+            status_code=409,
+        ) from exc
+
+
+@router.post(
+    "/{task_id}/clarifications/{clarification_id}/answer",
+    response_model=TaskDetail,
+    status_code=202,
+)
+def answer_clarification(
+    task_id: UUID,
+    clarification_id: UUID,
+    body: AnswerClarificationRequest,
+    request: Request,
+    session: Annotated[Session, Depends(get_session)],
+) -> TaskDetail:
+    settings = cast(AppSettings, request.app.state.settings)
+    try:
+        return TaskService(session, settings).answer_clarification(
+            task_id,
+            clarification_id,
+            body.answer,
+        )
+    except TaskNotFoundError as exc:
+        raise AppError(
+            code=ErrorCode.TASK_NOT_FOUND,
+            message="任务或澄清不存在",
+            status_code=404,
+        ) from exc
+    except TaskInputUnavailableError as exc:
+        raise AppError(
+            code=ErrorCode.JOB_INPUT_UNAVAILABLE,
+            message=str(exc),
+            status_code=400,
+        ) from exc
+    except TaskNotReadyError as exc:
+        raise AppError(
+            code=ErrorCode.TASK_NOT_READY,
+            message=str(exc),
+            status_code=409,
+        ) from exc
+
+
+@router.post(
+    "/{task_id}/clarifications/{clarification_id}/cancel",
+    response_model=TaskDetail,
+    status_code=202,
+)
+def cancel_clarification(
+    task_id: UUID,
+    clarification_id: UUID,
+    request: Request,
+    session: Annotated[Session, Depends(get_session)],
+) -> TaskDetail:
+    settings = cast(AppSettings, request.app.state.settings)
+    try:
+        return TaskService(session, settings).cancel_clarification(
+            task_id,
+            clarification_id,
+        )
+    except TaskNotFoundError as exc:
+        raise AppError(
+            code=ErrorCode.TASK_NOT_FOUND,
+            message="任务或澄清不存在",
+            status_code=404,
+        ) from exc
+    except TaskNotReadyError as exc:
+        raise AppError(
+            code=ErrorCode.TASK_NOT_READY,
             message=str(exc),
             status_code=409,
         ) from exc

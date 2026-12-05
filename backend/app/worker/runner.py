@@ -19,6 +19,7 @@ import logging
 import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from typing import TypeVar
 from uuid import UUID
@@ -49,11 +50,18 @@ from app.scheduling.aggregation import (
     aggregate_task_status,
     aggregate_turn_status,
 )
+from app.scheduling.budget import (
+    BudgetLimits,
+    budget_exhausted,
+    repair_allowed,
+    task_timed_out,
+)
 from app.scheduling.capabilities import CapabilityDirectory
 from app.scheduling.errors import DomainError
 from app.scheduling.inputs import materialize_job_inputs, plan_job_row_ids
 from app.scheduling.plan import PlanLimits
 from app.scheduling.readiness import (
+    TERMINAL_JOB_STATUSES,
     ReadinessUpdate,
     read_turn_jobs,
     recompute_readiness,
@@ -67,6 +75,12 @@ T = TypeVar("T")
 
 IDLE_SLEEP_SECONDS = 1.0
 IDLE_JITTER_SECONDS = 0.5
+
+# A job is claimable before its first attempt (planned) and while a repair
+# round is pending (repairing).
+_RUNNABLE_JOB_STATUSES = frozenset(
+    {JobStatus.PLANNED.value, JobStatus.REPAIRING.value},
+)
 
 TERMINAL_TURN_STATUSES = frozenset(
     {
@@ -120,6 +134,7 @@ class WorkerRunner:
         lease: LeaseManager,
         capabilities: CapabilityDirectory | None = None,
         limits: PlanLimits | None = None,
+        budget: BudgetLimits | None = None,
         executor: JobExecutor | None = None,
         idle_sleep_seconds: float = IDLE_SLEEP_SECONDS,
         heartbeat_interval_seconds: float | None = None,
@@ -130,6 +145,7 @@ class WorkerRunner:
         self._lease = lease
         self._capabilities = capabilities
         self._limits = limits
+        self._budget = budget or BudgetLimits()
         self._executor = executor
         self._reports = TurnReportService(
             session_factory=session_factory,
@@ -153,6 +169,10 @@ class WorkerRunner:
     @property
     def lease(self) -> LeaseManager:
         return self._lease
+
+    @property
+    def budget(self) -> BudgetLimits:
+        return self._budget
 
     @property
     def executor(self) -> JobExecutor | None:
@@ -255,11 +275,7 @@ class WorkerRunner:
 
         now = self._clock.now()
         with self._session_factory() as session:
-            turn = (
-                session.get(TaskTurn, claimed.turn_id)
-                if claimed.turn_id is not None
-                else None
-            )
+            turn = session.get(TaskTurn, claimed.turn_id) if claimed.turn_id is not None else None
             if turn is not None and turn.started_at is not None:
                 return
             append_event(
@@ -299,10 +315,20 @@ class WorkerRunner:
             return (), False
         executed: list[str] = []
         while True:
+            if self._task_timed_out(claimed):
+                self._interrupt_unfinished_jobs(
+                    claimed,
+                    "TASK_TIMEOUT",
+                    "任务超过硬超时上限，停止新增工具或模型调用",
+                )
+                return tuple(executed), False
             ready = self._claim_ready_job(claimed.task_id, claimed.turn_id)
             if ready is None:
                 return tuple(executed), False
-            attempt_id, attempt_no = self._open_attempt(claimed, ready)
+            opened = self._open_attempt(claimed, ready)
+            if opened is None:
+                continue
+            attempt_id, attempt_no = opened
             try:
                 outcome = await self._await_with_heartbeat(
                     claimed.task_id,
@@ -339,7 +365,7 @@ class WorkerRunner:
             for job in read_turn_jobs(session, turn_id):
                 if not (
                     job.dependency_state == DependencyState.READY.value
-                    and job.status == JobStatus.PLANNED.value
+                    and job.status in _RUNNABLE_JOB_STATUSES
                 ):
                     continue
                 materialized = materialize_job_inputs(
@@ -363,11 +389,34 @@ class WorkerRunner:
                         job_id=job.id,
                         event_type="job.blocked",
                         severity="error",
-                        message=materialized.blocked_reason
-                        or "前驱产物不可用，Job 被阻塞",
+                        message=materialized.blocked_reason or "前驱产物不可用，Job 被阻塞",
                         data=JobBlockedEventData(
-                            blocked_reason=materialized.blocked_reason
-                            or "前驱产物不可用",
+                            blocked_reason=materialized.blocked_reason or "前驱产物不可用",
+                        ),
+                        created_at=self._clock.now(),
+                    )
+                    session.commit()
+                    continue
+                exhausted = budget_exhausted(job, self._budget)
+                if exhausted is not None:
+                    job.status = JobStatus.FAILED.value
+                    job.dependency_state = DependencyState.BLOCKED.value
+                    job.error_json = {
+                        "code": exhausted,
+                        "message": "Job 调用预算已耗尽，不再打开新尝试",
+                    }
+                    job.finished_at = self._clock.now()
+                    append_event(
+                        session,
+                        task_id=task_id,
+                        turn_id=turn_id,
+                        job_id=job.id,
+                        event_type="job.status",
+                        severity="error",
+                        message="Job 模型/工具调用预算已耗尽",
+                        data=JobStatusEventData(
+                            status=JobStatus.FAILED,
+                            dependency_state=DependencyState.BLOCKED,
                         ),
                         created_at=self._clock.now(),
                     )
@@ -393,8 +442,14 @@ class WorkerRunner:
         self,
         claimed: ClaimedTask,
         ready: ReadyJob,
-    ) -> tuple[str, int]:
-        """Open a fresh ``job_attempts`` row for this execution (Design 5.9.5)."""
+    ) -> tuple[str, int] | None:
+        """Open a fresh ``job_attempts`` row for this execution (Design 5.9.5).
+
+        Attempt ``no > 1`` is a repair round opened after
+        :meth:`_handle_repairable_failure` marked the Job ``repairing``. The
+        guard here is a backstop for a Job whose repair budget was spent
+        elsewhere: it fails the Job instead of opening one more attempt.
+        """
 
         now = self._clock.now()
         with self._session_factory() as session:
@@ -404,6 +459,37 @@ class WorkerRunner:
                 ),
             )
             attempt_no = (persisted_max or 0) + 1
+            job = session.get(Job, ready.job_row_id)
+            if (
+                attempt_no > 1
+                and job is not None
+                and not repair_allowed(
+                    job.repair_count,
+                    self._budget.max_repair_rounds,
+                )
+            ):
+                job.status = JobStatus.FAILED.value
+                job.dependency_state = DependencyState.BLOCKED.value
+                job.error_json = {
+                    "code": "REPAIR_LIMIT_EXCEEDED",
+                    "message": f"已超过 {self._budget.max_repair_rounds} 轮修复上限",
+                }
+                append_event(
+                    session,
+                    task_id=claimed.task_id,
+                    turn_id=ready.turn_id,
+                    job_id=job.id,
+                    event_type="job.status",
+                    severity="error",
+                    message="修复轮次已达上限，不再打开新尝试",
+                    data=JobStatusEventData(
+                        status=JobStatus.FAILED,
+                        dependency_state=DependencyState.BLOCKED,
+                    ),
+                    created_at=now,
+                )
+                session.commit()
+                return None
             attempt = JobAttempt(
                 job_id=ready.job_row_id,
                 attempt_no=attempt_no,
@@ -411,9 +497,10 @@ class WorkerRunner:
                 started_at=now,
             )
             session.add(attempt)
-            job = session.get(Job, ready.job_row_id)
             if job is not None:
                 job.attempt_count = attempt_no
+                if attempt_no > 1:
+                    job.repair_count += 1
             session.flush()
             attempt_id = attempt.id
             session.commit()
@@ -469,13 +556,59 @@ class WorkerRunner:
     def _frozen_inputs(self, job_id: str) -> tuple[tuple[str, str, str, str], ...]:
         with self._session_factory() as session:
             rows = session.scalars(
-                select(JobInput)
-                .where(JobInput.job_id == job_id)
-                .order_by(JobInput.ordinal.asc()),
+                select(JobInput).where(JobInput.job_id == job_id).order_by(JobInput.ordinal.asc()),
             ).all()
-        return tuple(
-            (row.input_kind, row.input_id, row.role, row.frozen_sha256) for row in rows
-        )
+        return tuple((row.input_kind, row.input_id, row.role, row.frozen_sha256) for row in rows)
+
+    def _task_timed_out(self, claimed: ClaimedTask) -> bool:
+        now = self._clock.now()
+        with self._session_factory() as session:
+            turn = session.get(TaskTurn, claimed.turn_id) if claimed.turn_id is not None else None
+            task = session.get(Task, claimed.task_id)
+            started_at = (
+                turn.started_at if turn is not None and turn.started_at is not None else None
+            )
+            if started_at is None and task is not None:
+                started_at = task.started_at
+            return task_timed_out(
+                started_at,
+                now,
+                self._budget.task_timeout_seconds,
+            )
+
+    def _interrupt_unfinished_jobs(
+        self,
+        claimed: ClaimedTask,
+        code: str,
+        message: str,
+    ) -> None:
+        if claimed.turn_id is None:
+            return
+        now = self._clock.now()
+        with self._session_factory() as session:
+            turn = session.get(TaskTurn, claimed.turn_id)
+            if turn is not None and turn.error_json is None:
+                # The turn keeps its aggregated status, but the reason must be
+                # readable: only job rows otherwise carry the error code.
+                turn.error_json = {"code": code, "message": message}
+            for job in read_turn_jobs(session, claimed.turn_id):
+                if job.status in TERMINAL_JOB_STATUSES:
+                    continue
+                job.status = JobStatus.INTERRUPTED.value
+                job.dependency_state = DependencyState.BLOCKED.value
+                job.finished_at = now
+                job.error_json = {"code": code, "message": message}
+                self._emit_job_status(
+                    session,
+                    claimed=claimed,
+                    row=job,
+                    status=JobStatus.INTERRUPTED,
+                    dependency_state=DependencyState.BLOCKED,
+                    severity="error",
+                    message=message,
+                    now=now,
+                )
+            session.commit()
 
     def _record_outcome(
         self,
@@ -494,8 +627,6 @@ class WorkerRunner:
             row = session.get(Job, ready.job_row_id)
             if row is None:
                 return
-            row.status = outcome.job_status.value
-            row.finished_at = now
             attempt = session.get(JobAttempt, attempt_id)
             if attempt is not None:
                 row.attempt_count = attempt.attempt_no
@@ -511,27 +642,137 @@ class WorkerRunner:
                     {*row.warning_codes_json, *outcome.warning_codes},
                 )
             if outcome.status == "failed":
-                row.error_json = {
+                failure = {
                     "code": outcome.error_code or "TOOL_FAILED",
                     "message": outcome.error_message or outcome.summary,
                 }
+                # A repairable failure keeps the job schedulable as a new
+                # repair attempt (Design 5.8 / 5.9.5) until the round budget is
+                # spent; only then does it become a terminal failure.
+                repaired = (
+                    outcome.repairable
+                    and self._executor is not None
+                    and self._handle_repairable_failure(
+                        session,
+                        claimed=claimed,
+                        row=row,
+                        failure=failure,
+                        now=now,
+                    )
+                )
+                if repaired:
+                    session.commit()
+                    return
+                row.status = JobStatus.FAILED.value
+                row.finished_at = now
+                row.error_json = failure
+                self._emit_job_status(
+                    session,
+                    claimed=claimed,
+                    row=row,
+                    status=JobStatus.FAILED,
+                    dependency_state=DependencyState.READY,
+                    severity=severity,
+                    message=outcome.summary,
+                    now=now,
+                )
             else:
+                row.status = outcome.job_status.value
+                row.finished_at = now
                 row.error_json = None
-            append_event(
-                session,
-                task_id=claimed.task_id,
-                turn_id=row.turn_id,
-                job_id=row.id,
-                event_type="job.status",
-                severity=severity,
-                message=outcome.summary,
-                data=JobStatusEventData(
+                self._emit_job_status(
+                    session,
+                    claimed=claimed,
+                    row=row,
                     status=outcome.job_status,
                     dependency_state=DependencyState.READY,
-                ),
-                created_at=now,
-            )
+                    severity=severity,
+                    message=outcome.summary,
+                    now=now,
+                )
             session.commit()
+
+    def _handle_repairable_failure(
+        self,
+        session: Session,
+        *,
+        claimed: ClaimedTask,
+        row: Job,
+        failure: dict[str, str],
+        now: datetime,
+    ) -> bool:
+        """Turn a repairable failure into the next repair round, or a final fail.
+
+        Returns ``False`` when repairs are disabled by configuration, so the
+        caller keeps the original failure instead of reporting a repair limit.
+        """
+
+        if repair_allowed(row.repair_count, self._budget.max_repair_rounds):
+            row.status = JobStatus.REPAIRING.value
+            row.dependency_state = DependencyState.READY.value
+            row.error_json = failure
+            row.finished_at = None
+            self._emit_job_status(
+                session,
+                claimed=claimed,
+                row=row,
+                status=JobStatus.REPAIRING,
+                dependency_state=DependencyState.READY,
+                severity="warning",
+                message=(f"进入第 {row.repair_count + 1} 轮修复：{failure['message']}"),
+                now=now,
+            )
+            return True
+        if self._budget.max_repair_rounds > 0:
+            row.status = JobStatus.FAILED.value
+            row.dependency_state = DependencyState.BLOCKED.value
+            row.finished_at = now
+            row.error_json = {
+                "code": "REPAIR_LIMIT_EXCEEDED",
+                "message": (
+                    f"已用完 {self._budget.max_repair_rounds} 轮修复，"
+                    f"仍存在未通过的验证项：{failure['message']}"
+                ),
+            }
+            self._emit_job_status(
+                session,
+                claimed=claimed,
+                row=row,
+                status=JobStatus.FAILED,
+                dependency_state=DependencyState.BLOCKED,
+                severity="error",
+                message="修复轮次已达上限，Job 不再重试",
+                now=now,
+            )
+            return True
+        return False
+
+    def _emit_job_status(
+        self,
+        session: Session,
+        *,
+        claimed: ClaimedTask,
+        row: Job,
+        status: JobStatus,
+        dependency_state: DependencyState,
+        severity: str,
+        message: str,
+        now: datetime,
+    ) -> None:
+        append_event(
+            session,
+            task_id=claimed.task_id,
+            turn_id=row.turn_id,
+            job_id=row.id,
+            event_type="job.status",
+            severity=severity,
+            message=message,
+            data=JobStatusEventData(
+                status=status,
+                dependency_state=dependency_state,
+            ),
+            created_at=now,
+        )
 
     async def _finish(
         self,
@@ -574,9 +815,7 @@ class WorkerRunner:
                 turn_id=claimed.turn_id,
                 updates=updates,
             )
-            statuses = [
-                job.status for job in read_turn_jobs(session, claimed.turn_id)
-            ]
+            statuses = [job.status for job in read_turn_jobs(session, claimed.turn_id)]
             turn_status = aggregate_turn_status(
                 statuses,
                 awaiting_executor=self._executor is None,
@@ -769,10 +1008,7 @@ class WorkerRunner:
                     severity="error",
                     message=update.blocked_reason or "Job 因前驱失败被阻塞",
                     data=JobBlockedEventData(
-                        blocked_reason=(
-                            update.blocked_reason
-                            or "必要前驱失败或产物不可用"
-                        ),
+                        blocked_reason=(update.blocked_reason or "必要前驱失败或产物不可用"),
                     ),
                     created_at=now,
                 )
