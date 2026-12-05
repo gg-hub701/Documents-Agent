@@ -8,10 +8,11 @@ import shutil
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from app.api.schemas.common import CursorPage
@@ -394,15 +395,30 @@ class TaskService:
         turn = self._session.get(TaskTurn, clarification.turn_id)
         if turn is None or turn.task_id != str(task_id):
             raise TaskNotFoundError(str(clarification_id))
+        if task.current_turn_id is not None and task.current_turn_id != turn.id:
+            raise TaskNotReadyError("该澄清不属于当前轮次")
 
         trimmed = answer.strip()
         if not trimmed:
             raise TaskInputUnavailableError("澄清回答不能为空")
 
         now = datetime.now(UTC)
-        clarification.answer = trimmed
-        clarification.status = "answered"
-        clarification.answered_at = now
+        # Two concurrent submissions must not both resume the turn: only the
+        # request that flips the row out of ``pending`` owns the answer and the
+        # follow-up message.
+        answered = cast(
+            CursorResult[Any],
+            self._session.execute(
+                update(Clarification)
+                .where(
+                    Clarification.id == str(clarification_id),
+                    Clarification.status == "pending",
+                )
+                .values(status="answered", answer=trimmed, answered_at=now),
+            ),
+        )
+        if answered.rowcount != 1:
+            raise TaskNotReadyError("该澄清已处理")
 
         constraints = dict(turn.constraints_json)
         answers = list(constraints.get("clarification_answers") or [])
@@ -425,6 +441,9 @@ class TaskService:
         turn.status = TurnStatus.QUEUED.value
         turn.error_json = None
         turn.finished_at = None
+        # Waiting for a human is not execution time: restart the turn clock so
+        # the resumed run gets a full hard-timeout window.
+        turn.started_at = now
 
         task.status = TaskStatus.QUEUED.value
         task.lease_owner = None
@@ -479,11 +498,26 @@ class TaskService:
         turn = self._session.get(TaskTurn, clarification.turn_id)
         if turn is None or turn.task_id != str(task_id):
             raise TaskNotFoundError(str(clarification_id))
+        if task.current_turn_id is not None and task.current_turn_id != turn.id:
+            raise TaskNotReadyError("该澄清不属于当前轮次")
 
         now = datetime.now(UTC)
-        clarification.status = "cancelled"
-        clarification.answer = None
-        clarification.answered_at = now
+        # ``answered_at`` records when the clarification was closed, whether by
+        # an answer or by this cancellation; ``status`` carries the outcome.
+        cancelled = cast(
+            CursorResult[Any],
+            self._session.execute(
+                update(Clarification)
+                .where(
+                    Clarification.id == str(clarification_id),
+                    Clarification.status == "pending",
+                )
+                .values(status="cancelled", answer=None, answered_at=now),
+            ),
+        )
+        if cancelled.rowcount != 1:
+            raise TaskNotReadyError("该澄清已处理")
+
         turn.status = TurnStatus.CANCELLED.value
         turn.finished_at = now
         turn.error_json = {

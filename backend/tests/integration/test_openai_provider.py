@@ -295,7 +295,10 @@ async def test_provider_rejects_invalid_structured_output(
     content: str,
     expected_detail: str,
 ) -> None:
-    gateway, _ = make_gateway(StubTransport([completion(content)]))
+    gateway, _ = make_gateway(
+        StubTransport([completion(content)]),
+        max_schema_replans=0,
+    )
 
     with pytest.raises(ModelGatewayError) as exc_info:
         await gateway.understand({"instruction": "读取"}, ReadIntent)
@@ -319,6 +322,34 @@ async def test_provider_replans_once_after_schema_invalid_then_succeeds() -> Non
     assert result.kind == "read"
     assert len(transport.calls) == 2
     assert gateway.usage[0].attempts == 2
+    # The replan tells the model what was wrong with the previous answer.
+    replan_payload = json.loads(json.dumps(transport.calls[1].payload))
+    replan_text = replan_payload["messages"][1]["content"][-1]["text"]
+    assert "上一次输出未通过结构校验" in replan_text
+    assert "response:not_object" in replan_text
+
+
+@pytest.mark.asyncio
+async def test_provider_schema_replan_has_its_own_budget() -> None:
+    transport = StubTransport(
+        [
+            completion('["not-an-object"]'),
+            completion('{"kind":"read","target_format":"csv"}'),
+        ]
+    )
+    # A single transport attempt must still allow the schema replan: the two
+    # budgets are independent.
+    gateway, _ = make_gateway(
+        transport,
+        max_attempts=1,
+        backoff_seconds=0.0,
+        max_schema_replans=1,
+    )
+
+    result = await gateway.understand({"instruction": "读取"}, ReadIntent)
+
+    assert result.kind == "read"
+    assert len(transport.calls) == 2
 
 
 @pytest.mark.asyncio
@@ -365,6 +396,7 @@ async def test_provider_records_usage_when_structured_output_is_invalid() -> Non
                 ),
             ],
         ),
+        max_schema_replans=0,
     )
 
     with pytest.raises(ModelGatewayError):
@@ -423,6 +455,28 @@ def test_provider_config_reads_environment_and_hides_secret() -> None:
     assert config.timeout_seconds == 45.0
     assert config.vision_model == "env-vision"
     assert API_KEY not in repr(config)
+
+
+def test_provider_config_reads_schema_replan_budget() -> None:
+    config = OpenAICompatConfig.from_env(
+        env={
+            "MODEL_BASE_URL": "https://env.example/v1",
+            "MODEL_API_KEY": API_KEY,
+            "MODEL_TEXT_NAME": "env-text",
+            "DOC_AGENT_MAX_SCHEMA_REPLANS": "3",
+        }
+    )
+    assert config.max_schema_replans == 3
+
+    with pytest.raises(ModelConfigurationError):
+        OpenAICompatConfig.from_env(
+            env={
+                "MODEL_BASE_URL": "https://env.example/v1",
+                "MODEL_API_KEY": API_KEY,
+                "MODEL_TEXT_NAME": "env-text",
+                "DOC_AGENT_MAX_SCHEMA_REPLANS": "-1",
+            }
+        )
 
 
 def test_provider_config_reports_missing_names_without_secrets() -> None:

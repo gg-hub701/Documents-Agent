@@ -19,6 +19,7 @@ import logging
 import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from typing import TypeVar
 from uuid import UUID
@@ -73,6 +74,12 @@ T = TypeVar("T")
 
 IDLE_SLEEP_SECONDS = 1.0
 IDLE_JITTER_SECONDS = 0.5
+
+# A job is claimable before its first attempt (planned) and while a repair
+# round is pending (repairing).
+_RUNNABLE_JOB_STATUSES = frozenset(
+    {JobStatus.PLANNED.value, JobStatus.REPAIRING.value},
+)
 
 TERMINAL_TURN_STATUSES = frozenset(
     {
@@ -156,6 +163,10 @@ class WorkerRunner:
     @property
     def lease(self) -> LeaseManager:
         return self._lease
+
+    @property
+    def budget(self) -> BudgetLimits:
+        return self._budget
 
     @property
     def executor(self) -> JobExecutor | None:
@@ -347,7 +358,7 @@ class WorkerRunner:
             for job in read_turn_jobs(session, turn_id):
                 if not (
                     job.dependency_state == DependencyState.READY.value
-                    and job.status == JobStatus.PLANNED.value
+                    and job.status in _RUNNABLE_JOB_STATUSES
                 ):
                     continue
                 materialized = materialize_job_inputs(
@@ -389,6 +400,7 @@ class WorkerRunner:
                         "code": exhausted,
                         "message": "Job 调用预算已耗尽，不再打开新尝试",
                     }
+                    job.finished_at = self._clock.now()
                     append_event(
                         session,
                         task_id=task_id,
@@ -428,9 +440,10 @@ class WorkerRunner:
     ) -> tuple[str, int] | None:
         """Open a fresh ``job_attempts`` row for this execution (Design 5.9.5).
 
-        Attempt ``no > 1`` is a repair round. The guard rejects a repair once
-        the configured maximum has been reached; the rejected Job stays failed
-        and no attempt row is opened.
+        Attempt ``no > 1`` is a repair round opened after
+        :meth:`_handle_repairable_failure` marked the Job ``repairing``. The
+        guard here is a backstop for a Job whose repair budget was spent
+        elsewhere: it fails the Job instead of opening one more attempt.
         """
 
         now = self._clock.now()
@@ -478,7 +491,7 @@ class WorkerRunner:
             if job is not None:
                 job.attempt_count = attempt_no
                 if attempt_no > 1:
-                    job.repair_count = attempt_no - 1
+                    job.repair_count += 1
             session.flush()
             attempt_id = attempt.id
             session.commit()
@@ -574,24 +587,27 @@ class WorkerRunner:
             return
         now = self._clock.now()
         with self._session_factory() as session:
+            turn = session.get(TaskTurn, claimed.turn_id)
+            if turn is not None and turn.error_json is None:
+                # The turn keeps its aggregated status, but the reason must be
+                # readable: only job rows otherwise carry the error code.
+                turn.error_json = {"code": code, "message": message}
             for job in read_turn_jobs(session, claimed.turn_id):
                 if job.status in TERMINAL_JOB_STATUSES:
                     continue
                 job.status = JobStatus.INTERRUPTED.value
+                job.dependency_state = DependencyState.BLOCKED.value
+                job.finished_at = now
                 job.error_json = {"code": code, "message": message}
-                append_event(
+                self._emit_job_status(
                     session,
-                    task_id=claimed.task_id,
-                    turn_id=job.turn_id,
-                    job_id=job.id,
-                    event_type="job.status",
+                    claimed=claimed,
+                    row=job,
+                    status=JobStatus.INTERRUPTED,
+                    dependency_state=DependencyState.BLOCKED,
                     severity="error",
                     message=message,
-                    data=JobStatusEventData(
-                        status=JobStatus.INTERRUPTED,
-                        dependency_state=DependencyState.BLOCKED,
-                    ),
-                    created_at=now,
+                    now=now,
                 )
             session.commit()
 
@@ -612,8 +628,6 @@ class WorkerRunner:
             row = session.get(Job, ready.job_row_id)
             if row is None:
                 return
-            row.status = outcome.job_status.value
-            row.finished_at = now
             attempt = session.get(JobAttempt, attempt_id)
             if attempt is not None:
                 row.attempt_count = attempt.attempt_no
@@ -629,27 +643,139 @@ class WorkerRunner:
                     {*row.warning_codes_json, *outcome.warning_codes},
                 )
             if outcome.status == "failed":
-                row.error_json = {
+                failure = {
                     "code": outcome.error_code or "TOOL_FAILED",
                     "message": outcome.error_message or outcome.summary,
                 }
+                # A repairable failure keeps the job schedulable as a new
+                # repair attempt (Design 5.8 / 5.9.5) until the round budget is
+                # spent; only then does it become a terminal failure.
+                repaired = (
+                    outcome.repairable
+                    and self._executor is not None
+                    and self._handle_repairable_failure(
+                        session,
+                        claimed=claimed,
+                        row=row,
+                        failure=failure,
+                        now=now,
+                    )
+                )
+                if repaired:
+                    session.commit()
+                    return
+                row.status = JobStatus.FAILED.value
+                row.finished_at = now
+                row.error_json = failure
+                self._emit_job_status(
+                    session,
+                    claimed=claimed,
+                    row=row,
+                    status=JobStatus.FAILED,
+                    dependency_state=DependencyState.READY,
+                    severity=severity,
+                    message=outcome.summary,
+                    now=now,
+                )
             else:
+                row.status = outcome.job_status.value
+                row.finished_at = now
                 row.error_json = None
-            append_event(
-                session,
-                task_id=claimed.task_id,
-                turn_id=row.turn_id,
-                job_id=row.id,
-                event_type="job.status",
-                severity=severity,
-                message=outcome.summary,
-                data=JobStatusEventData(
+                self._emit_job_status(
+                    session,
+                    claimed=claimed,
+                    row=row,
                     status=outcome.job_status,
                     dependency_state=DependencyState.READY,
-                ),
-                created_at=now,
-            )
+                    severity=severity,
+                    message=outcome.summary,
+                    now=now,
+                )
             session.commit()
+
+    def _handle_repairable_failure(
+        self,
+        session: Session,
+        *,
+        claimed: ClaimedTask,
+        row: Job,
+        failure: dict[str, str],
+        now: datetime,
+    ) -> bool:
+        """Turn a repairable failure into the next repair round, or a final fail.
+
+        Returns ``False`` when repairs are disabled by configuration, so the
+        caller keeps the original failure instead of reporting a repair limit.
+        """
+
+        if repair_allowed(row.repair_count, self._budget.max_repair_rounds):
+            row.status = JobStatus.REPAIRING.value
+            row.dependency_state = DependencyState.READY.value
+            row.error_json = failure
+            row.finished_at = None
+            self._emit_job_status(
+                session,
+                claimed=claimed,
+                row=row,
+                status=JobStatus.REPAIRING,
+                dependency_state=DependencyState.READY,
+                severity="warning",
+                message=(
+                    f"进入第 {row.repair_count + 1} 轮修复：{failure['message']}"
+                ),
+                now=now,
+            )
+            return True
+        if self._budget.max_repair_rounds > 0:
+            row.status = JobStatus.FAILED.value
+            row.dependency_state = DependencyState.BLOCKED.value
+            row.finished_at = now
+            row.error_json = {
+                "code": "REPAIR_LIMIT_EXCEEDED",
+                "message": (
+                    f"已用完 {self._budget.max_repair_rounds} 轮修复，"
+                    f"仍存在未通过的验证项：{failure['message']}"
+                ),
+            }
+            self._emit_job_status(
+                session,
+                claimed=claimed,
+                row=row,
+                status=JobStatus.FAILED,
+                dependency_state=DependencyState.BLOCKED,
+                severity="error",
+                message="修复轮次已达上限，Job 不再重试",
+                now=now,
+            )
+            return True
+        return False
+
+    def _emit_job_status(
+        self,
+        session: Session,
+        *,
+        claimed: ClaimedTask,
+        row: Job,
+        status: JobStatus,
+        dependency_state: DependencyState,
+        severity: str,
+        message: str,
+        now: datetime,
+    ) -> None:
+        append_event(
+            session,
+            task_id=claimed.task_id,
+            turn_id=row.turn_id,
+            job_id=row.id,
+            event_type="job.status",
+            severity=severity,
+            message=message,
+            data=JobStatusEventData(
+                status=status,
+                dependency_state=dependency_state,
+            ),
+            created_at=now,
+        )
 
     def _finish(self, claimed: ClaimedTask) -> tuple[TurnStatus, TaskStatus]:
         now = self._clock.now()
