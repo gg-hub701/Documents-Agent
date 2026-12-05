@@ -66,6 +66,15 @@ describe('missingFieldNames', () => {
     ];
     expect(missingFieldNames(items)).toEqual(['address', 'amount']);
   });
+
+  it('preserves dots and hyphens in backend field names', () => {
+    const items = [
+      diagnostic('TEMPLATE_FIELD_MISSING', {
+        message: 'No data source supplies template field customer.display-name.',
+      }),
+    ];
+    expect(missingFieldNames(items)).toEqual(['customer.display-name']);
+  });
 });
 
 describe('summarizeMappings', () => {
@@ -73,6 +82,7 @@ describe('summarizeMappings', () => {
     { fieldPath: 'name', sourceId: 'src-1', selector: 'name' },
     { fieldPath: 'name', sourceId: 'src-1', selector: 'name' },
     { fieldPath: 'amount', sourceId: 'src-1', selector: 'total' },
+    { fieldPath: 'notes', sourceId: 'src-1', selector: 'notes' },
   ];
 
   it('counts mapped paths and lists unmapped required fields', () => {
@@ -157,5 +167,19 @@ describe('checkTemplateGeneration', () => {
     });
     expect(check.ready).toBe(false);
     expect(check.danglingSources).toEqual(['src-999']);
+  });
+
+  it('blocks duplicate field mappings before submission', () => {
+    const check = checkTemplateGeneration({
+      ...base,
+      mappings: [
+        { fieldPath: 'name', sourceId: 'src-1', selector: 'name' },
+        { fieldPath: 'name', sourceId: 'src-1', selector: 'alias' },
+      ],
+      requiredFields: ['name'],
+    });
+    expect(check.ready).toBe(false);
+    expect(check.duplicateMappings).toEqual(['name']);
+    expect(check.reasons).toContain('字段映射重复：name');
   });
 });

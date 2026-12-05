@@ -82,8 +82,8 @@ export function missingFieldNames(diagnostics: TemplateDiagnosticView[]): string
   const names: string[] = [];
   for (const diagnostic of diagnostics) {
     if (diagnostic.code !== FIELD_MISSING_CODE) continue;
-    const match = diagnostic.message.match(/field ([A-Za-z_][A-Za-z0-9_-]*)/);
-    const name = match?.[1];
+    const match = diagnostic.message.match(/field ([A-Za-z_][A-Za-z0-9_.-]*)/);
+    const name = match?.[1]?.replace(/\.$/, '');
     if (name && !names.includes(name)) names.push(name);
   }
   return names;
@@ -106,12 +106,26 @@ export function summarizeMappings(
   const mappedPaths = [...new Set(mappings.map((mapping) => mapping.fieldPath))];
   const mappedSet = new Set(mappedPaths);
   const unmappedRequired = requiredFields.filter((field) => !mappedSet.has(field));
+  const mappedRequiredCount = requiredFields.filter((field) => mappedSet.has(field)).length;
   return {
-    mappedCount: mappedPaths.length,
+    mappedCount: mappedRequiredCount,
     requiredCount: requiredFields.length,
     unmappedRequired,
     mappedPaths,
   };
+}
+
+/** 返回重复映射的字段路径，保持第一次出现顺序。 */
+export function duplicateMappingFieldPaths(mappings: FieldMappingView[]): string[] {
+  const seen = new Set<string>();
+  const duplicates: string[] = [];
+  for (const mapping of mappings) {
+    if (seen.has(mapping.fieldPath) && !duplicates.includes(mapping.fieldPath)) {
+      duplicates.push(mapping.fieldPath);
+    }
+    seen.add(mapping.fieldPath);
+  }
+  return duplicates;
 }
 
 /** 映射引用了不存在的数据源时，返回这些悬空的 sourceId。 */
@@ -162,6 +176,8 @@ export interface TemplateGenerationCheck {
   unmappedRequired: string[];
   /** 诊断中报告缺失数据的字段。 */
   missingFields: string[];
+  /** 重复设置映射的字段。 */
+  duplicateMappings: string[];
   /** 映射引用的悬空数据源。 */
   danglingSources: string[];
   /** 不可提交的可读原因列表（按类别聚合）。 */
@@ -178,6 +194,7 @@ export function checkTemplateGeneration(args: {
   const blocking = blockingDiagnostics(args.diagnostics);
   const summary = summarizeMappings(args.mappings, args.requiredFields);
   const missingFields = missingFieldNames(args.diagnostics);
+  const duplicateMappings = duplicateMappingFieldPaths(args.mappings);
   const danglingSources = danglingSourceIds(args.mappings, args.dataSources);
 
   const reasons: string[] = [];
@@ -186,6 +203,9 @@ export function checkTemplateGeneration(args: {
   }
   if (summary.unmappedRequired.length > 0) {
     reasons.push(`必填字段尚未映射：${summary.unmappedRequired.join('、')}`);
+  }
+  if (duplicateMappings.length > 0) {
+    reasons.push(`字段映射重复：${duplicateMappings.join('、')}`);
   }
   if (danglingSources.length > 0) {
     reasons.push(`映射引用了不可用数据源：${danglingSources.join('、')}`);
@@ -196,6 +216,7 @@ export function checkTemplateGeneration(args: {
     blocking,
     unmappedRequired: summary.unmappedRequired,
     missingFields,
+    duplicateMappings,
     danglingSources,
     reasons,
   };

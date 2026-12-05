@@ -96,6 +96,23 @@ describe('TemplateDiagnosticsPanel', () => {
     expect(screen.getByRole('button', { name: '生成文档' })).toBeTruthy();
   });
 
+  it('does not render the submit entry for duplicate field mappings', () => {
+    const renderSubmit = vi.fn(() => <button type="button">生成文档</button>);
+    render(
+      <TemplateDiagnosticsPanel
+        diagnostics={[]}
+        mappings={[
+          { fieldPath: 'name', sourceId: 'src-1', selector: 'name' },
+          { fieldPath: 'name', sourceId: 'src-1', selector: 'alias' },
+        ]}
+        requiredFields={['name']}
+        dataSources={dataSources}
+        renderSubmit={renderSubmit}
+      />,
+    );
+    expect(renderSubmit).not.toHaveBeenCalled();
+  });
+
   it('lists missing fields as a data-gap hint', () => {
     render(
       <TemplateDiagnosticsPanel
