@@ -7,7 +7,7 @@ from alembic import command
 from alembic.config import Config
 from app.api.main import create_app
 from app.api.schemas.common import OfficeHealth
-from app.infrastructure.db.models.artifact import Artifact
+from app.infrastructure.db.models.artifact import Artifact, ResultGroup
 from app.infrastructure.db.models.job import Job, JobDependency, JobInput
 from app.infrastructure.db.models.task import Message, Task, TaskTurn
 from app.infrastructure.db.models.upload import UploadedFile
@@ -183,6 +183,19 @@ def test_task_detail_exposes_persisted_job_dag(tmp_path: Path) -> None:
                 created_at=now,
             )
             session.add(preview)
+            staged = Artifact(
+                task_id=task["task_id"],
+                turn_id=task["current_turn_id"],
+                job_id=first.id,
+                kind="working",
+                format="docx",
+                relative_path=f"tasks/{task['task_id']}/working/report.docx",
+                sha256="c" * 64,
+                size_bytes=64,
+                state="staged",
+                created_at=now,
+            )
+            session.add(staged)
             second = Job(
                 task_id=task["task_id"],
                 turn_id=task["current_turn_id"],
@@ -236,11 +249,154 @@ def test_task_detail_exposes_persisted_job_dag(tmp_path: Path) -> None:
         },
     ]
     assert jobs[0]["result_artifact_id"] == artifact.id
-    assert jobs[0]["result_artifact_ids"] == [artifact.id]
+    assert jobs[0]["result_artifact_ids"] == []
     assert jobs[0]["warnings"] == ["FONT_FALLBACK"]
     assert jobs[1]["depends_on"] == [first.id]
     assert jobs[1]["dependency_state"] == "blocked"
     assert jobs[1]["blocked_reason"] == "前驱产物哈希校验失败"
+
+
+def test_task_detail_orders_result_group_members_from_manifest(
+    tmp_path: Path,
+) -> None:
+    app = task_test_app(tmp_path)
+    with TestClient(app) as client:
+        task = client.post(
+            "/api/v1/tasks",
+            json={"upload_ids": [], "instruction": "生成页面图片"},
+        ).json()
+        now = datetime.now(UTC)
+        with app.state.session_factory() as session:
+            job = Job(
+                task_id=task["task_id"],
+                turn_id=task["current_turn_id"],
+                plan_index=0,
+                job_type="generate_from_scratch",
+                goal="生成页面图片",
+                status="succeeded",
+                dependency_state="ready",
+                target_format="png",
+                created_at=now,
+            )
+            session.add(job)
+            session.flush()
+            group = ResultGroup(
+                task_id=task["task_id"],
+                turn_id=task["current_turn_id"],
+                job_id=job.id,
+                target_format="png",
+                label="页面图片",
+                manifest_json={"files": []},
+                state="published",
+                published_at=now,
+                created_at=now,
+            )
+            session.add(group)
+            session.flush()
+            first = Artifact(
+                task_id=task["task_id"],
+                turn_id=task["current_turn_id"],
+                job_id=job.id,
+                kind="page_image",
+                format="png",
+                relative_path=f"tasks/{task['task_id']}/results/1.png",
+                sha256="d" * 64,
+                size_bytes=32,
+                state="published",
+                result_group_id=group.id,
+                published_at=now,
+                created_at=now,
+            )
+            second = Artifact(
+                task_id=task["task_id"],
+                turn_id=task["current_turn_id"],
+                job_id=job.id,
+                kind="page_image",
+                format="png",
+                relative_path=f"tasks/{task['task_id']}/results/2.png",
+                sha256="e" * 64,
+                size_bytes=32,
+                state="published",
+                result_group_id=group.id,
+                published_at=now,
+                created_at=now,
+            )
+            session.add_all([first, second])
+            session.flush()
+            job.result_group_id = group.id
+            group.manifest_json = {
+                "files": [
+                    {"artifact_id": second.id},
+                    {"artifact_id": first.id},
+                ],
+            }
+            session.commit()
+
+        response = client.get(f"/api/v1/tasks/{task['task_id']}")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["jobs"][0]["result_group_id"] == group.id
+    assert payload["jobs"][0]["result_artifact_ids"] == [
+        second.id,
+        first.id,
+    ]
+    assert payload["result_groups"][0]["artifact_ids"] == [
+        second.id,
+        first.id,
+    ]
+
+
+def test_task_detail_projects_only_the_current_turn_jobs(
+    tmp_path: Path,
+) -> None:
+    app = task_test_app(tmp_path)
+    with TestClient(app) as client:
+        task = client.post(
+            "/api/v1/tasks",
+            json={"upload_ids": [], "instruction": "第一轮"},
+        ).json()
+        now = datetime.now(UTC)
+        with app.state.session_factory() as session:
+            session.add(
+                Job(
+                    task_id=task["task_id"],
+                    turn_id=task["current_turn_id"],
+                    plan_index=0,
+                    job_type="read",
+                    goal="第一轮旧 Job",
+                    status="interrupted",
+                    dependency_state="ready",
+                    created_at=now,
+                ),
+            )
+            session.commit()
+        mark_task_terminal(app, task)
+        second_turn = client.post(
+            f"/api/v1/tasks/{task['task_id']}/turns",
+            json={"instruction": "第二轮", "base_refs": []},
+        ).json()
+        with app.state.session_factory() as session:
+            session.add(
+                Job(
+                    task_id=task["task_id"],
+                    turn_id=second_turn["current_turn_id"],
+                    plan_index=0,
+                    job_type="read",
+                    goal="第二轮当前 Job",
+                    status="planned",
+                    dependency_state="ready",
+                    created_at=now,
+                ),
+            )
+            session.commit()
+
+        response = client.get(f"/api/v1/tasks/{task['task_id']}")
+
+    assert response.status_code == 200
+    assert [job["goal"] for job in response.json()["jobs"]] == [
+        "第二轮当前 Job",
+    ]
 
 
 def test_task_creation_consumes_upload_and_moves_file(tmp_path: Path) -> None:

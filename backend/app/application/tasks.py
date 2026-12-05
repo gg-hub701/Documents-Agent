@@ -403,7 +403,10 @@ class TaskService:
         ]
         jobs = self._session.scalars(
             select(Job)
-            .where(Job.task_id == str(task_id))
+            .where(
+                Job.task_id == str(task_id),
+                Job.turn_id == task.current_turn_id,
+            )
             .order_by(Job.plan_index.asc(), Job.created_at.asc(), Job.id.asc()),
         ).all()
         job_ids = [job.id for job in jobs]
@@ -430,16 +433,10 @@ class TaskService:
             for job_input in inputs:
                 inputs_by_job.setdefault(job_input.job_id, []).append(job_input)
 
-        artifacts_by_job: dict[str, list[str]] = {}
-        for artifact in artifacts:
-            if artifact.job_id is not None and (
-                artifact.kind
-                in {"working", "intermediate", "result", "export"}
-                or artifact.result_group_id is not None
-            ):
-                artifacts_by_job.setdefault(artifact.job_id, []).append(
-                    artifact.id,
-                )
+        group_artifact_ids = {
+            group.id: self._group_artifact_ids(group, artifacts)
+            for group in result_groups
+        }
         job_summaries = [
             JobSummary(
                 job_id=UUID(job.id),
@@ -481,7 +478,11 @@ class TaskService:
                 ),
                 result_artifact_ids=[
                     UUID(artifact_id)
-                    for artifact_id in artifacts_by_job.get(job.id, [])
+                    for artifact_id in (
+                        group_artifact_ids.get(job.result_group_id, [])
+                        if job.result_group_id is not None
+                        else []
+                    )
                 ],
                 warnings=[
                     str(warning)
