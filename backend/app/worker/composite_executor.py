@@ -14,20 +14,41 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shutil
+import time
+from dataclasses import replace
 from pathlib import Path
+from typing import Protocol, cast
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
+from app.api.schemas.events import (
+    ToolFinishedEventData,
+    ToolStartedEventData,
+)
 from app.api.schemas.uploads import SupportedFormat
+from app.application.events import append_event
+from app.infrastructure.clock import Clock
 from app.infrastructure.db.models.artifact import Artifact
+from app.infrastructure.db.models.job import Job, JobAttempt, ToolInvocation
 from app.infrastructure.db.models.upload import UploadedFile
+from app.infrastructure.model_gateway import ModelGateway
+from app.infrastructure.office.gate import OfficeComGate
 from app.infrastructure.paths import (
     PathForbiddenError,
     ensure_within,
     resolve_relative_path,
 )
-from app.worker.executor import JobExecutionRequest
-from app.worker.tool_registry import ResolvedInput
+from app.worker.artifact_publisher import ArtifactPublisher
+from app.worker.executor import JobExecutionOutcome, JobExecutionRequest
+from app.worker.read_executor import ReadJobExecutor
+from app.worker.tool_registry import (
+    ResolvedInput,
+    ToolContext,
+    ToolDispatchError,
+    ToolHandler,
+    ToolRegistry,
+)
 
 
 class InputResolutionError(ValueError):
@@ -35,6 +56,13 @@ class InputResolutionError(ValueError):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+class _LegacyReadExecutor(Protocol):
+    async def execute(
+        self,
+        request: JobExecutionRequest,
+    ) -> JobExecutionOutcome: ...
 
 
 # Producers store digests via ``hexdigest()``, so the frozen form is lowercase hex.
@@ -137,3 +165,258 @@ def resolve_job_inputs(
             ),
         )
     return tuple(resolved)
+
+
+class CompositeJobExecutor:
+    """Dispatch frozen jobs to the registered text or Office tool layer."""
+
+    def __init__(
+        self,
+        *,
+        session_factory: sessionmaker[Session],
+        clock: Clock,
+        data_dir: Path,
+        gateway: ModelGateway,
+        office_gate: OfficeComGate,
+        registry: ToolRegistry,
+        publisher: ArtifactPublisher,
+        legacy_read: ReadJobExecutor | _LegacyReadExecutor,
+    ) -> None:
+        self._session_factory = session_factory
+        self._clock = clock
+        self._data_dir = data_dir
+        self._gateway = gateway
+        self._office_gate = office_gate
+        self._registry = registry
+        self._publisher = publisher
+        self._legacy_read = legacy_read
+
+    @property
+    def registered_tool_names(self) -> tuple[str, ...]:
+        return self._registry.registered_names()
+
+    async def execute(
+        self,
+        request: JobExecutionRequest,
+    ) -> JobExecutionOutcome:
+        try:
+            with self._session_factory() as session:
+                inputs = resolve_job_inputs(session, self._data_dir, request)
+            if not inputs:
+                return JobExecutionOutcome.failed(
+                    "TOOL_INPUT_INVALID",
+                    "Job 缺少输入文件",
+                )
+            file_format = inputs[0].format
+            tool_name = str(request.execution_spec.get("tool", ""))
+            handler = self._registry.resolve(tool_name, file_format)
+            legacy_handler = cast(ToolHandler, self._legacy_read)
+            if handler is legacy_handler:
+                return await self._legacy_read.execute(request)
+            return await self._execute_tool(
+                request,
+                tool_name,
+                inputs,
+                handler,
+            )
+        except (InputResolutionError, ToolDispatchError) as exc:
+            return JobExecutionOutcome.failed(exc.code, exc.message)
+        except ValueError as exc:
+            if getattr(exc, "code", None) == "TOOL_NOT_REGISTERED":
+                message = getattr(exc, "message", None)
+                return JobExecutionOutcome.failed(
+                    "TOOL_NOT_REGISTERED",
+                    message
+                    if isinstance(message, str)
+                    else "工具未注册或不受支持",
+                )
+            return JobExecutionOutcome.failed("TOOL_FAILED", "工具执行失败")
+        except Exception:
+            return JobExecutionOutcome.failed("TOOL_FAILED", "工具执行失败")
+
+    async def _execute_tool(
+        self,
+        request: JobExecutionRequest,
+        tool_name: str,
+        inputs: tuple[ResolvedInput, ...],
+        handler: ToolHandler,
+    ) -> JobExecutionOutcome:
+        staged = (
+            self._data_dir
+            / "tasks"
+            / request.task_id
+            / "work"
+            / request.turn_id
+            / request.job_id
+            / f"attempt-{request.attempt_no}"
+            / "staged"
+        )
+        staged.mkdir(parents=True, exist_ok=True)
+        staged_inputs = self._stage_inputs(inputs, staged)
+        invocation_id = self._begin_tool(request, tool_name)
+        started = time.perf_counter()
+        context = ToolContext(
+            request=request,
+            tool_name=tool_name,
+            inputs=staged_inputs,
+            data_dir=self._data_dir,
+            workspace_root=self._data_dir,
+            staged_dir=staged,
+            gateway=self._gateway,
+            office_gate=self._office_gate,
+        )
+        try:
+            result = await handler.execute(context)
+            if result.status == "failed":
+                outcome = JobExecutionOutcome.failed(
+                    result.error_code or "TOOL_FAILED",
+                    result.error_message or result.summary,
+                )
+            elif request.job_type == "read":
+                published = self._publisher.persist_read(context, result)
+                outcome = (
+                    JobExecutionOutcome.warning(
+                        result.summary,
+                        *result.warnings,
+                    )
+                    if result.status == "warning"
+                    or published.validation_status == "warning"
+                    else JobExecutionOutcome.succeeded(result.summary)
+                )
+            else:
+                published_edit = self._publisher.publish_edit(context, result)
+                if published_edit.validation_status == "failed":
+                    outcome = JobExecutionOutcome.failed(
+                        "VALIDATION_FAILED",
+                        "编辑产物未通过验证",
+                    )
+                elif (
+                    result.status == "warning"
+                    or published_edit.validation_status == "warning"
+                ):
+                    outcome = JobExecutionOutcome.warning(
+                        result.summary,
+                        *result.warnings,
+                    )
+                else:
+                    outcome = JobExecutionOutcome.succeeded(result.summary)
+        except Exception:
+            outcome = JobExecutionOutcome.failed(
+                "ARTIFACT_PUBLISH_FAILED"
+                if request.job_type != "read"
+                else "TOOL_FAILED",
+                "编辑产物发布失败"
+                if request.job_type != "read"
+                else "工具执行失败",
+            )
+        duration_ms = int((time.perf_counter() - started) * 1000)
+        self._finish_tool(
+            request,
+            invocation_id,
+            outcome,
+            duration_ms,
+            result_json={
+                "summary": outcome.summary,
+                "warning_codes": list(outcome.warning_codes),
+            },
+        )
+        return outcome
+
+    @staticmethod
+    def _stage_inputs(
+        inputs: tuple[ResolvedInput, ...],
+        staged_dir: Path,
+    ) -> tuple[ResolvedInput, ...]:
+        staged_inputs: list[ResolvedInput] = []
+        for item in inputs:
+            staged_path = (
+                staged_dir
+                / f"input-{item.ordinal}.{item.format.value}"
+            )
+            shutil.copyfile(item.path, staged_path)
+            staged_inputs.append(
+                replace(item, path=staged_path),
+            )
+        return tuple(staged_inputs)
+
+    def _begin_tool(
+        self,
+        request: JobExecutionRequest,
+        tool_name: str,
+    ) -> str:
+        now = self._clock.now()
+        with self._session_factory() as session:
+            invocation = ToolInvocation(
+                task_id=request.task_id,
+                turn_id=request.turn_id,
+                job_id=request.job_id,
+                job_attempt_id=request.attempt_id,
+                tool_name=tool_name,
+                tool_version=1,
+                attempt=1,
+                request_json={
+                    "plan_job_id": request.plan_job_id,
+                    "tool": tool_name,
+                },
+                result_json={},
+                status="running",
+                duration_ms=0,
+                created_at=now,
+            )
+            session.add(invocation)
+            job = session.get(Job, request.job_id)
+            attempt = session.get(JobAttempt, request.attempt_id)
+            if job is not None:
+                job.tool_call_count += 1
+            if attempt is not None:
+                attempt.tool_call_count += 1
+            append_event(
+                session,
+                task_id=request.task_id,
+                turn_id=request.turn_id,
+                job_id=request.job_id,
+                event_type="tool.started",
+                severity="info",
+                message=f"开始执行 {tool_name}",
+                data=ToolStartedEventData(tool_name=tool_name),
+                created_at=now,
+            )
+            session.commit()
+            return invocation.id
+
+    def _finish_tool(
+        self,
+        request: JobExecutionRequest,
+        invocation_id: str,
+        outcome: JobExecutionOutcome,
+        duration_ms: int,
+        *,
+        result_json: dict[str, object],
+    ) -> None:
+        now = self._clock.now()
+        with self._session_factory() as session:
+            invocation = session.get(ToolInvocation, invocation_id)
+            if invocation is not None:
+                invocation.status = outcome.status
+                invocation.duration_ms = duration_ms
+                invocation.result_json = result_json
+            append_event(
+                session,
+                task_id=request.task_id,
+                turn_id=request.turn_id,
+                job_id=request.job_id,
+                event_type="tool.finished",
+                severity={
+                    "succeeded": "success",
+                    "warning": "warning",
+                    "failed": "error",
+                }[outcome.status],
+                message=outcome.summary,
+                data=ToolFinishedEventData(
+                    tool_name=str(request.execution_spec.get("tool", "")),
+                    status=outcome.status,
+                    duration_ms=duration_ms,
+                ),
+                created_at=now,
+            )
+            session.commit()
