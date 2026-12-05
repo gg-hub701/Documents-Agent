@@ -172,6 +172,9 @@ def build_worker_runner(
             SupportedFormat.PPTX,
             SupportedFormat.CSV,
             SupportedFormat.XLSX,
+            SupportedFormat.PNG,
+            SupportedFormat.JPEG,
+            SupportedFormat.WEBP,
         },
         document_convert,
     )

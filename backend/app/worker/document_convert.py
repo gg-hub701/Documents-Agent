@@ -1,4 +1,4 @@
-"""Worker handler for DOCX/PPTX to PDF conversion."""
+"""Worker handler for registered document and image conversions."""
 
 from __future__ import annotations
 
@@ -10,7 +10,14 @@ from app.conversion.engine import ConversionRequest, convert_document
 from app.conversion.text_table import export_xlsx_sheets_to_csv
 from app.worker.tool_registry import ToolContext, ToolOutput, ToolResult
 
-_CONVERSION_FAILURE = "文档转换失败"
+_CONVERSION_FAILURE = "文件转换失败"
+_IMAGE_FORMATS = frozenset(
+    {
+        SupportedFormat.PNG,
+        SupportedFormat.JPEG,
+        SupportedFormat.WEBP,
+    },
+)
 _ALLOWED_PAIRS = frozenset(
     {
         (SupportedFormat.DOCX, SupportedFormat.PDF),
@@ -18,6 +25,11 @@ _ALLOWED_PAIRS = frozenset(
         (SupportedFormat.CSV, SupportedFormat.XLSX),
         (SupportedFormat.XLSX, SupportedFormat.CSV),
     },
+) | frozenset(
+    (source, target)
+    for source in _IMAGE_FORMATS
+    for target in _IMAGE_FORMATS
+    if source is not target
 )
 
 
@@ -26,7 +38,7 @@ class DocumentConversionHandler:
         if len(context.inputs) != 1:
             return ToolResult.failed(
                 "TOOL_INPUT_INVALID",
-                "PDF 转换 Job 必须恰好包含一个输入文件",
+                "转换 Job 必须恰好包含一个输入文件",
             )
         source = context.inputs[0]
         try:
@@ -34,12 +46,12 @@ class DocumentConversionHandler:
         except ValueError:
             return ToolResult.failed(
                 "TOOL_NOT_REGISTERED",
-                "PDF 转换目标格式不受支持",
+                "转换目标格式不受支持",
             )
         if (source.format, target_format) not in _ALLOWED_PAIRS:
             return ToolResult.failed(
                 "TOOL_NOT_REGISTERED",
-                "不支持的文档转换组合",
+                "不支持的转换组合",
             )
 
         if (
