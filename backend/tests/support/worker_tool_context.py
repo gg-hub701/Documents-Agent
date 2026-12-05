@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+from typing import cast
 from uuid import uuid4
 
 from app.api.schemas.uploads import SupportedFormat
@@ -34,6 +35,23 @@ def make_edit_context(
     )
 
 
+def make_convert_context(
+    source: Path,
+    source_format: str,
+    target_format: str = "pdf",
+    *,
+    office_gate: object | None = None,
+) -> ToolContext:
+    return _make_context(
+        source,
+        source_format,
+        job_type="convert",
+        tool_name="document.convert",
+        target_format=target_format,
+        office_gate=office_gate,
+    )
+
+
 def _make_context(
     source: Path,
     file_format: str,
@@ -41,6 +59,8 @@ def _make_context(
     job_type: str,
     tool_name: str,
     gateway: FakeModelGateway | None = None,
+    target_format: str | None = None,
+    office_gate: object | None = None,
 ) -> ToolContext:
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
     request = JobExecutionRequest(
@@ -51,7 +71,11 @@ def _make_context(
         job_type=job_type,
         goal="按用户要求处理文件",
         artifact_slot=None if job_type == "read" else f"{job_type}-1-output",
-        target_format=None if job_type == "read" else file_format,
+        target_format=(
+            None
+            if job_type == "read"
+            else target_format or file_format
+        ),
         execution_spec={
             "tool": tool_name,
             "arguments": {
@@ -85,5 +109,9 @@ def _make_context(
         workspace_root=source.parent,
         staged_dir=staged,
         gateway=gateway or FakeModelGateway(),
-        office_gate=OfficeComGate(timeout_seconds=1, platform="linux"),
+        office_gate=cast(
+            "OfficeComGate",
+            office_gate
+            or OfficeComGate(timeout_seconds=1, platform="linux"),
+        ),
     )

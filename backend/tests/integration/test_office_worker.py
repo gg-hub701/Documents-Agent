@@ -1,10 +1,10 @@
-# pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+# pyright: reportMissingTypeStubs=false, reportArgumentType=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
 import openpyxl
@@ -31,6 +31,7 @@ from app.worker.composite_executor import (
 )
 from app.worker.csv_edit import CsvEditHandler
 from app.worker.csv_read import CsvReadHandler
+from app.worker.document_convert import DocumentConversionHandler
 from app.worker.lease import LeaseManager
 from app.worker.office_edit import OfficeEditHandler
 from app.worker.office_read import OfficeReadHandler
@@ -77,6 +78,7 @@ def make_worker_env(
     file_name: str,
     file_format: str,
     instruction: str = "读取文档并总结",
+    office_gate: object | None = None,
 ) -> WorkerOfficeFixture:
     database = prepare_database(tmp_path)
     _, _, file_ids = create_task_with_turn(
@@ -104,6 +106,7 @@ def make_worker_env(
     office_edit = OfficeEditHandler()
     csv_read = CsvReadHandler()
     csv_edit = CsvEditHandler()
+    document_convert = DocumentConversionHandler()
     registry.register(
         "document.read",
         {SupportedFormat.TXT, SupportedFormat.MD},
@@ -134,6 +137,11 @@ def make_worker_env(
         {SupportedFormat.CSV},
         csv_edit,
     )
+    registry.register(
+        "document.convert",
+        {SupportedFormat.DOCX, SupportedFormat.PPTX},
+        document_convert,
+    )
     publisher = ArtifactPublisher(
         session_factory=database.sessions,
         clock=clock,
@@ -144,7 +152,11 @@ def make_worker_env(
         clock=clock,
         data_dir=database.settings.data_dir,
         gateway=gateway,
-        office_gate=OfficeComGate(timeout_seconds=1, platform="linux"),
+        office_gate=cast(
+            "OfficeComGate",
+            office_gate
+            or OfficeComGate(timeout_seconds=1, platform="linux"),
+        ),
         registry=registry,
         publisher=publisher,
         legacy_read=legacy,
@@ -163,6 +175,46 @@ def make_worker_env(
         idle_sleep_seconds=0.0,
     )
     return WorkerOfficeFixture(database, runner, gateway, source_path, file_id)
+
+
+class PdfWritingGate:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.calls: list[str] = []
+
+    def _write(self, source_path: Path, output_path: Path, kind: str) -> Path:
+        self.calls.append(kind)
+        if self.fail:
+            raise RuntimeError("conversion failed")
+        document = pymupdf.open()
+        page = document.new_page()
+        page.insert_text((72, 72), f"{kind} converted")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        document.save(output_path)
+        document.close()
+        return output_path
+
+    def render_word_to_pdf(
+        self,
+        source_path: str | Path,
+        output_path: str | Path,
+        workspace_root: str | Path,
+    ) -> Path:
+        del workspace_root
+        return self._write(Path(source_path), Path(output_path), "word")
+
+    def render_powerpoint_to_pdf(
+        self,
+        source_path: str | Path,
+        output_path: str | Path,
+        workspace_root: str | Path,
+    ) -> Path:
+        del workspace_root
+        return self._write(
+            Path(source_path),
+            Path(output_path),
+            "powerpoint",
+        )
 
 
 @pytest.mark.asyncio
@@ -564,3 +616,122 @@ async def test_worker_reads_pdf_end_to_end(tmp_path: Path) -> None:
     assert snapshot is not None
     assert snapshot.format == "pdf"
     assert artifacts == []
+
+
+@pytest.mark.asyncio
+async def test_worker_converts_docx_to_pdf_and_publishes(tmp_path: Path) -> None:
+    gate = PdfWritingGate()
+    fixture = make_worker_env(
+        tmp_path,
+        file_name="report.docx",
+        file_format="docx",
+        instruction="将 Word 转为 PDF",
+        office_gate=gate,
+    )
+    document = Document()
+    document.add_paragraph("Word content")
+    document.save(fixture.source_path)
+    original_bytes = fixture.source_path.read_bytes()
+    fixture.sync_upload_hash()
+    fixture.gateway.set_response(
+        ModelOperation.UNDERSTAND,
+        intent_payload(
+            file_ids=(fixture.file_id,),
+            task_kinds=("convert",),
+            conversion_targets=[
+                {"source_format": "docx", "target_format": "pdf"},
+            ],
+        ),
+    )
+
+    result = await fixture.runner.run_once()
+
+    assert result.turn_status is TurnStatus.SUCCEEDED
+    assert gate.calls == ["word"]
+    assert fixture.source_path.read_bytes() == original_bytes
+    with fixture.database.sessions() as session:
+        artifact = session.scalar(select(Artifact))
+        job = session.scalar(select(Job))
+    assert artifact is not None
+    assert artifact.format == "pdf"
+    assert artifact.state == "published"
+    assert job is not None
+    assert job.result_artifact_id == artifact.id
+    output_path = fixture.database.settings.data_dir / artifact.relative_path
+    with pymupdf.open(output_path) as converted:
+        assert len(converted) == 1
+
+
+@pytest.mark.asyncio
+async def test_worker_converts_pptx_to_pdf_and_publishes(tmp_path: Path) -> None:
+    gate = PdfWritingGate()
+    fixture = make_worker_env(
+        tmp_path,
+        file_name="deck.pptx",
+        file_format="pptx",
+        instruction="将 PPT 转为 PDF",
+        office_gate=gate,
+    )
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    box = slide.shapes.add_textbox(100, 100, 500, 100)
+    box.text_frame.text = "Slide content"
+    presentation.save(fixture.source_path)
+    fixture.sync_upload_hash()
+    fixture.gateway.set_response(
+        ModelOperation.UNDERSTAND,
+        intent_payload(
+            file_ids=(fixture.file_id,),
+            task_kinds=("convert",),
+            conversion_targets=[
+                {"source_format": "pptx", "target_format": "pdf"},
+            ],
+        ),
+    )
+
+    result = await fixture.runner.run_once()
+
+    assert result.turn_status is TurnStatus.SUCCEEDED
+    assert gate.calls == ["powerpoint"]
+    with fixture.database.sessions() as session:
+        artifact = session.scalar(select(Artifact))
+    assert artifact is not None
+    assert artifact.format == "pdf"
+
+
+@pytest.mark.asyncio
+async def test_worker_conversion_failure_publishes_no_artifact(
+    tmp_path: Path,
+) -> None:
+    gate = PdfWritingGate(fail=True)
+    fixture = make_worker_env(
+        tmp_path,
+        file_name="report.docx",
+        file_format="docx",
+        instruction="将 Word 转为 PDF",
+        office_gate=gate,
+    )
+    document = Document()
+    document.add_paragraph("Word content")
+    document.save(fixture.source_path)
+    fixture.sync_upload_hash()
+    fixture.gateway.set_response(
+        ModelOperation.UNDERSTAND,
+        intent_payload(
+            file_ids=(fixture.file_id,),
+            task_kinds=("convert",),
+            conversion_targets=[
+                {"source_format": "docx", "target_format": "pdf"},
+            ],
+        ),
+    )
+
+    result = await fixture.runner.run_once()
+
+    assert result.turn_status is TurnStatus.FAILED
+    with fixture.database.sessions() as session:
+        artifacts = session.scalars(select(Artifact)).all()
+        job = session.scalar(select(Job))
+    assert artifacts == []
+    assert job is not None
+    assert job.status == "failed"
