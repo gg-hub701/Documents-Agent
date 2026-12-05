@@ -16,6 +16,7 @@ from uuid import uuid4
 import openpyxl
 import pytest
 from app.api.schemas.uploads import SupportedFormat
+from app.documents.snapshot import DocumentSnapshot, DocumentToolError
 from app.infrastructure.model_gateway import FakeModelGateway
 from app.infrastructure.office.gate import OfficeComGate
 from app.worker.executor import JobExecutionRequest
@@ -167,3 +168,98 @@ async def test_read_handler_never_leaks_absolute_path(tmp_path: Path) -> None:
     assert str(source) not in (result.message or "")
     for citation in result.evidence["citations"]:
         assert str(source) not in str(citation)
+
+
+@pytest.mark.asyncio
+async def test_reader_document_error_message_is_path_free(tmp_path: Path) -> None:
+    source = tmp_path / "report.docx"
+    Document().save(source)
+    leaked = f"DOCX extraction failed: {source}"
+
+    def _fail(path: str) -> DocumentSnapshot:
+        raise DocumentToolError("DOCX_READ_FAILED", leaked)
+
+    result = await OfficeReadHandler(
+        readers={SupportedFormat.DOCX: _fail},
+    ).execute(make_read_context(source, "docx"))
+
+    assert result.status == "failed"
+    assert result.error_code == "DOCX_READ_FAILED"
+    assert str(source) not in (result.error_message or "")
+    assert str(tmp_path) not in (result.error_message or "")
+
+
+@pytest.mark.asyncio
+async def test_reader_oserror_is_path_free_failure(tmp_path: Path) -> None:
+    source = tmp_path / "report.docx"
+    Document().save(source)
+
+    def _fail(path: str) -> DocumentSnapshot:
+        raise OSError(f"cannot open {source}")
+
+    result = await OfficeReadHandler(
+        readers={SupportedFormat.DOCX: _fail},
+    ).execute(make_read_context(source, "docx"))
+
+    assert result.status == "failed"
+    assert result.error_code == "TOOL_FAILED"
+    assert str(source) not in (result.error_message or "")
+    assert result.error_message == "Office 文件读取失败"
+
+
+@pytest.mark.asyncio
+async def test_pptx_slide_and_notes_have_unique_labels(tmp_path: Path) -> None:
+    source = tmp_path / "deck.pptx"
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[1])
+    slide.shapes.title.text = "Roadmap"
+    slide.notes_slide.notes_text_frame.text = "Speaker guidance"
+    presentation.save(source)
+
+    result = await OfficeReadHandler().execute(make_read_context(source, "pptx"))
+
+    assert result.snapshot is not None
+    citations = result.evidence["citations"]
+    labels = [citation["locator"] for citation in citations]
+    assert len(labels) == len(set(labels))
+    assert "slide:1:summary" in labels
+    assert "slide:1:notes" in labels
+    assert any(label.startswith("slide:1 shape:") for label in labels)
+    assert "Speaker guidance" in result.message
+
+
+@pytest.mark.asyncio
+async def test_docx_header_label_preserves_section_index(tmp_path: Path) -> None:
+    source = tmp_path / "report.docx"
+    document = Document()
+    document.add_paragraph("Body content here.")
+    header = document.sections[0].header
+    header.paragraphs[0].text = "Quarterly Report"
+    document.save(source)
+
+    result = await OfficeReadHandler().execute(make_read_context(source, "docx"))
+
+    assert result.snapshot is not None
+    citations = result.evidence["citations"]
+    labels = [citation["locator"] for citation in citations]
+    assert "header:0:0" in labels
+    assert any(label.startswith("paragraph:") for label in labels)
+    assert "Quarterly Report" in result.message
+
+
+@pytest.mark.asyncio
+async def test_table_only_docx_is_not_empty(tmp_path: Path) -> None:
+    source = tmp_path / "grid.docx"
+    document = Document()
+    table = document.add_table(rows=1, cols=2)
+    table.rows[0].cells[0].text = "Metric"
+    table.rows[0].cells[1].text = "Revenue grew 12%"
+    document.save(source)
+
+    result = await OfficeReadHandler().execute(make_read_context(source, "docx"))
+
+    assert result.status == "succeeded"
+    assert "EMPTY_DOCUMENT" not in result.warnings
+    citations = result.evidence["citations"]
+    assert any(citation["locator"].startswith("table:") for citation in citations)
+    assert "Revenue grew 12%" in result.message
