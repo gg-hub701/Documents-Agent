@@ -5,6 +5,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.api.errors import install_exception_handlers
+from app.api.frontend import (
+    install_api_namespace_middleware,
+    install_frontend_hosting,
+)
 from app.api.routes.capabilities import router as capabilities_router
 from app.api.routes.contracts import install_contract_components
 from app.api.routes.delivery import router as delivery_router
@@ -15,6 +19,11 @@ from app.api.routes.tasks import router as tasks_router
 from app.api.routes.template_inspections import router as template_inspections_router
 from app.api.routes.uploads import router as uploads_router
 from app.api.schemas.common import OfficeHealth
+from app.api.security import (
+    LocalSecurityMiddleware,
+    LocalSecurityPolicy,
+    create_session_token,
+)
 from app.application.preview import OfficePreviewRenderer
 from app.infrastructure.clock import SystemClock
 from app.infrastructure.db.engine import create_engine_for_path
@@ -38,6 +47,7 @@ def create_app(
     settings: AppSettings | None = None,
     office_probe: Callable[[], OfficeHealth] | None = None,
     office_gate: OfficePreviewRenderer | None = None,
+    enable_local_security: bool = True,
 ) -> FastAPI:
     resolved_settings = settings or AppSettings.from_env()
     configure_logging(resolved_settings.log_level)
@@ -82,7 +92,8 @@ def create_app(
     application = FastAPI(
         title="文档处理办公 Agent API",
         version="0.1.0",
-        docs_url="/docs",
+        docs_url="/docs" if not enable_local_security else None,
+        redoc_url="/redoc" if not enable_local_security else None,
         openapi_url="/api/v1/openapi.json",
         lifespan=lifespan,
     )
@@ -91,7 +102,23 @@ def create_app(
     application.state.session_factory = session_factory
     application.state.event_broker = event_broker
     application.state.office_gate = preview_gate
+    install_api_namespace_middleware(application)
     install_exception_handlers(application)
+    if enable_local_security:
+        application.add_middleware(
+            LocalSecurityMiddleware,
+            policy=LocalSecurityPolicy(
+                api_port=resolved_settings.api_port,
+                allowed_origins=frozenset(
+                    {
+                        *resolved_settings.allowed_origins,
+                        f"http://127.0.0.1:{resolved_settings.api_port}",
+                        f"http://localhost:{resolved_settings.api_port}",
+                    }
+                ),
+                session_token=create_session_token(),
+            ),
+        )
     application.include_router(health_router)
     application.include_router(capabilities_router)
     application.include_router(tasks_router)
@@ -101,6 +128,7 @@ def create_app(
     application.include_router(template_inspections_router)
     application.include_router(uploads_router)
     install_contract_components(application)
+    install_frontend_hosting(application, resolved_settings.frontend_dist)
     return application
 
 

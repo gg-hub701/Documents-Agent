@@ -58,6 +58,27 @@ def test_json_formatter_includes_bound_job_context() -> None:
     assert cast(str, payload["timestamp"]).endswith("Z")
 
 
+def test_json_formatter_ignores_false_exc_info() -> None:
+    record = logging.LogRecord(
+        name="doc_agent.request",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="http.request.completed",
+        args=(),
+        exc_info=False,  # type: ignore[arg-type]
+    )
+    record.event = "http.request.completed"
+    record.fields = {"method": "GET", "status_code": 200}
+
+    payload = cast(dict[str, object], json.loads(JsonFormatter().format(record)))
+
+    assert payload["event"] == "http.request.completed"
+    assert payload["method"] == "GET"
+    assert payload["status_code"] == 200
+    assert "traceback" not in payload
+
+
 def test_redaction_removes_credentials_paths_and_document_text() -> None:
     payload = {
         "api_key": "sk-live-secret",

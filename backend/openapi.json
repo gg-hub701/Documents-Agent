@@ -755,7 +755,9 @@
           "UPLOAD_NOT_FOUND",
           "UPLOAD_ALREADY_CONSUMED",
           "TASK_NOT_FOUND",
-          "CURSOR_INVALID"
+          "CURSOR_INVALID",
+          "LOCAL_ACCESS_FORBIDDEN",
+          "INTERNAL_ERROR"
         ],
         "title": "ErrorCode",
         "type": "string"

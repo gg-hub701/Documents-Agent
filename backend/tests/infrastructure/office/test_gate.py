@@ -161,9 +161,15 @@ def test_windows_timeout_cleanup_terminates_the_full_process_tree(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[list[str]] = []
+    call_options: list[dict[str, object]] = []
 
-    def record(command: list[str], **_: object) -> None:
+    def record(
+        command: list[str],
+        **kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
         calls.append(command)
+        call_options.append(kwargs)
+        return subprocess.CompletedProcess(command, 0)
 
     class Process:
         pid = 4321
@@ -176,6 +182,233 @@ def test_windows_timeout_cleanup_terminates_the_full_process_tree(
     gate_module._terminate_process_tree(Process())  # type: ignore[arg-type]
 
     assert calls == [["taskkill", "/PID", "4321", "/T", "/F"]]
+    assert call_options[0]["timeout"] == gate_module.OFFICE_CLEANUP_TIMEOUT_SECONDS
+
+
+def test_windows_timeout_cleanup_rejects_nonzero_taskkill_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kills: list[str] = []
+
+    def failed_taskkill(
+        command: list[str],
+        **_kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            command,
+            5,
+            stdout="",
+            stderr="Access is denied.",
+        )
+
+    class Process:
+        pid = 4321
+
+        def kill(self) -> None:
+            kills.append("killed")
+
+    monkeypatch.setattr(gate_module.sys, "platform", "win32")
+    monkeypatch.setattr(gate_module.subprocess, "run", failed_taskkill)
+
+    with pytest.raises(gate_module.OfficeCleanupError, match="exit code 5"):
+        gate_module._terminate_process_tree(Process())  # type: ignore[arg-type]
+
+    assert kills == ["killed"]
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows Office process ownership behavior",
+)
+def test_managed_timeout_terminates_only_new_office_pid_outside_tree(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+    snapshot_scripts: list[str] = []
+    taskkill_calls: list[list[str]] = []
+    snapshots = iter(("100|50\n", "100|50\n200|1264\n"))
+
+    class Process:
+        pid = 4322
+        returncode: int | None = None
+        calls = 0
+
+        def communicate(self, timeout: float) -> tuple[str, str]:
+            del timeout
+            self.calls += 1
+            if self.calls == 1:
+                raise subprocess.TimeoutExpired(cmd="powershell", timeout=1)
+            self.returncode = 0
+            return "", ""
+
+        def kill(self) -> None:
+            events.append("kill-root")
+
+    process = Process()
+
+    def fake_which(_name: str) -> str:
+        return "pwsh.exe"
+
+    def fake_run(
+        command: list[str],
+        **_kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        if command[0] == "taskkill":
+            taskkill_calls.append(command)
+            return subprocess.CompletedProcess(command, 0)
+        snapshot_scripts.append(command[-1])
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout=next(snapshots),
+            stderr="",
+        )
+
+    def fake_popen(
+        *_args: object,
+        **_kwargs: object,
+    ) -> Process:
+        return process
+
+    def record_blanket_sweep(_application: str) -> None:
+        events.append("blanket-office-sweep")
+
+    def fail_tree_termination(_process: object) -> None:
+        raise gate_module.OfficeCleanupError("synthetic tree termination failure")
+
+    monkeypatch.setenv("DOC_AGENT_LAUNCHER_MANAGED", "1")
+    monkeypatch.setattr(gate_module.shutil, "which", fake_which)
+    monkeypatch.setattr(gate_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        gate_module.subprocess,
+        "Popen",
+        fake_popen,
+    )
+    monkeypatch.setattr(
+        gate_module,
+        "_terminate_office_automation_processes",
+        record_blanket_sweep,
+    )
+    monkeypatch.setattr(
+        gate_module,
+        "_terminate_process_tree",
+        fail_tree_termination,
+    )
+
+    source = tmp_path / "source.docx"
+    source.write_bytes(b"source")
+    runner = gate_module.PowerShellComRunner()
+
+    with pytest.raises(OfficeComTimeoutError) as exc_info:
+        runner.run(
+            "word",
+            source,
+            tmp_path / "output.pdf",
+            "pdf",
+            1,
+        )
+
+    assert len(snapshot_scripts) == 2
+    assert "WPS.EXE" in snapshot_scripts[0]
+    assert "EXCEL.EXE" in snapshot_scripts[0]
+    assert taskkill_calls == [["taskkill", "/PID", "200", "/T", "/F"]]
+    assert "synthetic tree termination failure" in str(exc_info.value)
+    assert "blanket-office-sweep" not in events
+
+
+@pytest.mark.skipif(
+    sys.platform != "win32",
+    reason="Windows Office process ownership behavior",
+)
+def test_managed_success_exit_reconciles_new_office_pid(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshot_scripts: list[str] = []
+    taskkill_calls: list[list[str]] = []
+    snapshots = iter(("100|50\n", "100|50\n200|1264\n"))
+
+    class Process:
+        pid = 4323
+        returncode = 0
+
+        def communicate(self, timeout: float) -> tuple[str, str]:
+            del timeout
+            return "", ""
+
+        def kill(self) -> None:
+            pass
+
+    process = Process()
+
+    def fake_which(_name: str) -> str:
+        return "pwsh.exe"
+
+    def fake_run(
+        command: list[str],
+        **_kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        if command[0] == "taskkill":
+            taskkill_calls.append(command)
+            return subprocess.CompletedProcess(command, 0)
+        snapshot_scripts.append(command[-1])
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout=next(snapshots),
+            stderr="",
+        )
+
+    def fake_popen(
+        *_args: object,
+        **_kwargs: object,
+    ) -> Process:
+        return process
+
+    monkeypatch.setenv("DOC_AGENT_LAUNCHER_MANAGED", "1")
+    monkeypatch.setattr(gate_module.shutil, "which", fake_which)
+    monkeypatch.setattr(gate_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(gate_module.subprocess, "Popen", fake_popen)
+
+    source = tmp_path / "source.docx"
+    source.write_bytes(b"source")
+    runner = gate_module.PowerShellComRunner()
+
+    runner.run(
+        "word",
+        source,
+        tmp_path / "output.pdf",
+        "pdf",
+        1,
+    )
+
+    assert len(snapshot_scripts) == 2
+    assert taskkill_calls == [["taskkill", "/PID", "200", "/T", "/F"]]
+    assert ["taskkill", "/PID", "100", "/T", "/F"] not in taskkill_calls
+
+
+def test_office_reconciliation_preserves_preexisting_automation_pid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    taskkill_calls: list[list[str]] = []
+
+    def snapshot() -> dict[int, int | None]:
+        return {100: 50, 200: 1264}
+
+    def fake_run(
+        command: list[str],
+        **_kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        taskkill_calls.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(gate_module, "_automation_process_snapshot", snapshot)
+    monkeypatch.setattr(gate_module.subprocess, "run", fake_run)
+
+    gate_module._terminate_new_automation_processes({100: 50})
+
+    assert taskkill_calls == [["taskkill", "/PID", "200", "/T", "/F"]]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell process test")
@@ -205,12 +438,14 @@ def test_office_process_snapshot_only_tracks_automation_instances(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     commands: list[list[str]] = []
+    call_options: list[dict[str, object]] = []
 
     def fake_run(
         command: list[str],
-        **_: object,
+        **kwargs: object,
     ) -> subprocess.CompletedProcess[str]:
         commands.append(command)
+        call_options.append(kwargs)
         return subprocess.CompletedProcess(
             command,
             0,
@@ -231,6 +466,83 @@ def test_office_process_snapshot_only_tracks_automation_instances(
     assert "/automation" in script
     assert "-Embedding" in script
     assert "EXCEL.EXE" in script
+    assert call_options[0]["timeout"] == gate_module.OFFICE_CLEANUP_TIMEOUT_SECONDS
+
+
+def test_office_process_discovery_requires_powershell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_powershell(_name: str) -> None:
+        return None
+
+    monkeypatch.setattr(gate_module.sys, "platform", "win32")
+    monkeypatch.setattr(gate_module.shutil, "which", no_powershell)
+
+    with pytest.raises(gate_module.OfficeCleanupError, match="PowerShell"):
+        gate_module._office_process_ids("word")
+
+
+def test_office_taskkill_cleanup_is_bounded_and_reports_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    def process_ids(_application: str) -> set[int]:
+        return {123}
+
+    def timed_out(
+        command: list[str],
+        **kwargs: object,
+    ) -> subprocess.CompletedProcess[bytes]:
+        calls.append(kwargs)
+        timeout = kwargs.get("timeout")
+        assert isinstance(timeout, float)
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    monkeypatch.setattr(gate_module, "_office_process_ids", process_ids)
+    monkeypatch.setattr(gate_module.subprocess, "run", timed_out)
+
+    with pytest.raises(RuntimeError, match="word"):
+        gate_module._terminate_office_automation_processes("word")
+
+    assert calls[0]["timeout"] == gate_module.OFFICE_CLEANUP_TIMEOUT_SECONDS
+
+
+def test_cleanup_continues_after_failure_and_raises_aggregate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    def terminate(application: str) -> None:
+        calls.append(application)
+        if application == "excel":
+            raise RuntimeError("excel cleanup failed")
+
+    monkeypatch.setattr(
+        gate_module,
+        "_terminate_office_automation_processes",
+        terminate,
+    )
+
+    with pytest.raises(RuntimeError, match="excel cleanup failed"):
+        gate_module.cleanup_office_automation_processes()
+
+    assert calls == ["word", "excel", "powerpoint"]
+
+
+def test_cleanup_covers_all_office_automation_applications(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(
+        gate_module,
+        "_terminate_office_automation_processes",
+        calls.append,
+    )
+
+    gate_module.cleanup_office_automation_processes()
+
+    assert calls == ["word", "excel", "powerpoint"]
 
 
 @pytest.mark.skipif(

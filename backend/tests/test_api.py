@@ -27,6 +27,7 @@ def migrated_app(tmp_path: Path):
     return create_app(
         settings=settings,
         office_probe=lambda: OfficeHealth(status="unavailable", detail=None),
+        enable_local_security=False,
     )
 
 
