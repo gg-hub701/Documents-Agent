@@ -1,3 +1,5 @@
+# pyright: basic
+
 from pathlib import Path
 
 from alembic import command

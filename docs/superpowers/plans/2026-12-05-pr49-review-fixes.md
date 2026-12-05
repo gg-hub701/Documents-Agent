@@ -87,9 +87,9 @@
 **Interfaces:**
 - Produces: one consistent generated contract for the new endpoint.
 
-- [ ] Run `python scripts/contracts/export_openapi.py`.
-- [ ] Run `python scripts/contracts/generate_frontend_contracts.py`.
-- [ ] Run backend template/API tests.
-- [ ] Run frontend template/conversation tests.
-- [ ] Run frontend typecheck, lint, and build.
-- [ ] Review the final diff for unrelated changes.
+- [x] Run `python scripts/contracts/export_openapi.py`.
+- [x] Run `python scripts/contracts/generate_frontend_contracts.py`.
+- [x] Run backend template/API tests.
+- [x] Run frontend template/conversation tests.
+- [x] Run frontend typecheck, lint, and build.
+- [x] Review the final diff for unrelated changes.

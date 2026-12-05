@@ -11,8 +11,8 @@ from app.api.routes.delivery import router as delivery_router
 from app.api.routes.health import router as health_router
 from app.api.routes.preview import router as preview_router
 from app.api.routes.task_events import router as task_events_router
-from app.api.routes.template_inspections import router as template_inspections_router
 from app.api.routes.tasks import router as tasks_router
+from app.api.routes.template_inspections import router as template_inspections_router
 from app.api.routes.uploads import router as uploads_router
 from app.api.schemas.common import OfficeHealth
 from app.application.preview import OfficePreviewRenderer
