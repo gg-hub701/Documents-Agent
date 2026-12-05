@@ -191,6 +191,12 @@ def _required_mapping_names(manifest: TemplateManifest) -> set[str]:
     return required
 
 
+def required_field_names(manifest: TemplateManifest) -> set[str]:
+    """Return template fields that require an explicit top-level mapping."""
+
+    return _required_mapping_names(manifest)
+
+
 def _contextual_field_names(manifest: TemplateManifest) -> set[str]:
     contextual: set[str] = set()
     stack: list[TemplateMarkerKind] = []

@@ -46,6 +46,7 @@ export type ArtifactSummary = Schemas['ArtifactSummary'];
 export type UploadedFileSummary = Schemas['UploadedFileSummary'];
 export type ResultGroupSummary = Schemas['ResultGroupSummary'];
 export type TurnSummary = Schemas['TurnSummary'];
+export type TemplateInspectionDetail = Schemas['TemplateInspectionDetail'];
 
 /** 前端分页容器：保持与后端 CursorPage 形状一致 */
 export interface CursorPage<T> {

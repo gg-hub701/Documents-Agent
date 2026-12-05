@@ -1,0 +1,104 @@
+/* T67 模板诊断 / 字段映射 / 缺数据提示：复用 shell.css 视觉令牌 */
+.template-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.template-panel__banner {
+  flex: 0 0 auto;
+}
+
+.template-panel__group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.template-panel__title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+
+.template-panel__summary {
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-text);
+}
+
+.template-panel__diagnostics,
+.template-panel__unmapped,
+.template-panel__sources {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.template-diagnostic {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+}
+
+.template-diagnostic__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.template-diagnostic__code {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.template-diagnostic__locator {
+  font-size: 11px;
+  color: var(--color-text-muted);
+}
+
+.template-diagnostic__message,
+.template-diagnostic__suggestion {
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-text);
+}
+
+.template-diagnostic__suggestion {
+  color: var(--color-text-muted);
+}
+
+.template-panel__unmapped-item {
+  font-size: 13px;
+  color: var(--color-text);
+}
+
+.template-source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.template-source__label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -20,6 +20,7 @@ import type {
   Schemas,
   TaskDetail,
   TaskSummary,
+  TemplateInspectionDetail,
 } from '../../lib/api/types';
 
 type TurnSummary = Schemas['TurnSummary'];
@@ -166,12 +167,23 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function renderTask(detail: TaskDetail) {
+function renderTask(
+  detail: TaskDetail,
+  inspection?: TemplateInspectionDetail,
+) {
   const fetchMock = vi.fn(
     async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url === `/api/v1/tasks/${taskId}`) {
         return jsonResponse(detail);
+      }
+      if (url.startsWith(`/api/v1/tasks/${taskId}/template-inspections/`)) {
+        return inspection
+          ? jsonResponse(inspection)
+          : jsonResponse(
+              { code: 'TEMPLATE_INSPECTION_NOT_FOUND' },
+              404,
+            );
       }
       return jsonResponse({
         items: [taskSummary()],
@@ -395,6 +407,49 @@ describe('T23 conversation panel', () => {
     expect(
       screen.getByText('步骤「导出为 PDF」被阻塞：缺少可转换的读取产物'),
     ).toBeTruthy();
+  });
+
+  it('renders task template diagnostics from the production conversation path', async () => {
+    const inspectionId = '12121212-1212-1212-1212-121212121212';
+    const inspection: TemplateInspectionDetail = {
+      inspection_id: inspectionId,
+      task_id: taskId,
+      status: 'blocked',
+      diagnostics: [
+        {
+          code: 'TEMPLATE_MARKER_UNCLOSED',
+          severity: 'error',
+          message: '模板控制块未闭合',
+          locator: { part: 'body', paragraph_index: 2 },
+          suggestion: '补齐闭合标记',
+          blocks_generation: true,
+        },
+      ],
+      required_fields: ['name'],
+      mappings: [],
+      data_sources: [],
+    };
+    queryClient.setQueryData<ExecutionEvent[]>(timelineKey, [
+      {
+        type: 'template.diagnosed',
+        seq: 12,
+        task_id: taskId,
+        turn_id: turnId,
+        job_id: null,
+        timestamp: createdAt,
+        data: {
+          inspection_id: inspectionId,
+          status: 'blocked',
+        },
+      },
+    ]);
+    const fetchMock = renderTask(taskDetail(), inspection);
+
+    expect(await screen.findByText('TEMPLATE_MARKER_UNCLOSED')).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledWith(
+      `/api/v1/tasks/${taskId}/template-inspections/${inspectionId}`,
+      expect.objectContaining({ credentials: 'same-origin' }),
+    );
   });
 
   it('submits a follow-up instruction as a new turn with an idempotency key', async () => {
