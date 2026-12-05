@@ -135,6 +135,8 @@ pnpm --dir frontend build
 - 新用户消息优先于自主执行；收到新消息后当前 AgentRun 必须暂停或结束。
 - AgentRun 结束时根据持久化的 Job、产物、验证、警告和 Observation 生成 WorkReport，不展示原始思维链。
 
+当前已实现的是每轮 TurnReport：每个 DAG 终态后，`TurnReportService` 调用 `ModelGateway.report`，从 Job、工具摘要、验证、产物、读取回答和错误事实生成最后一条 `assistant` 消息，标记为 `turn_report`。模型失败时使用确定性回退报告，且每个轮次最多写入一次。AgentRun 级 WorkReport 仍需在现有 TurnReport 之上聚合实现。
+
 已确认的硬限制如下：
 
 | 限制 | 值 |
@@ -334,6 +336,6 @@ docs: document local environment and Git workflow
 - 本机 COM smoke 已验证 Word、Excel、PowerPoint 到 PDF；不同 Office 版本和打印设置仍可能造成视觉差异。
 - PDF 仅作为只读输入或后续注册转换结果，不支持编辑。
 - 在交互式 `cmd.exe` 中按 `Ctrl+C` 后，Windows 仍可能在 Launcher 已完成 Worker/API 关闭后显示 `Terminate batch job (Y/N)?`。这是批处理宿主的控制台行为，当前入口要求确认 `N` 或回车后关闭批处理外壳。
-- AgentRun 自主多 step 循环尚未实现；持久化、预算、事件、恢复和前端时间线由 AR01 至 AR10 跟踪。
+- 每轮 TurnReport 模型调用已实现；AgentRun 自主多 step 循环和跨 step WorkReport 尚未实现，由 AR01 至 AR10 跟踪。
 
 完整 MVP 边界和不在范围内的能力见 [Requirements.md](Requirements.md) 与 [Design.md](Design.md)。

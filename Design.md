@@ -115,8 +115,9 @@ Single Worker Process
 | Worker 进程 | 领取任务、执行 Agent、调用工具、调度 Job、验证、修复、发布产物 | 不提供公网接口，不处理前端会话 |
 | Agent Run Supervisor | 持有任务级 AgentRun、生成结构化 AgentDecision、组织多个不可变 DAG step、执行预算和结束报告 | 不直接修改 DAG，不直接操作文件，不保存原始思维链 |
 | Agent Orchestrator | 状态机、意图识别、Job DAG 计划校验、预算、修复控制 | 不生成或执行任意代码 |
+| TurnReportService | 从持久化 Job、工具摘要、验证、产物、答案和错误事实生成每轮 TurnReport；模型失败时回退模板 | 不决定工具调用，不修改 Job 结果，不重复写入报告 |
 | Job DAG Scheduler | 校验 Job 数量/深度/环，计算就绪与阻塞状态，按拓扑串行执行 | 不解释用户意图，不修改计划 |
-| Model Gateway | 统一规划、生成、视觉能力；结构化输出校验；记录调用用量 | 不直接读写文件 |
+| Model Gateway | 统一规划、生成、视觉和报告能力；结构化输出校验；记录调用用量 | 不直接读写文件 |
 | Tool Registry | 注册工具、校验参数、解析产物 ID、限制工作区与预算 | 不接受模型给出的任意命令或绝对路径 |
 | Document / Text / Table / Image Adapters | 解析和写回各格式、生成统一快照和格式定位器 | 不决定用户意图或任务范围 |
 | Conversion Registry | 管理源→目标格式、保真级别、转换器和验证器 | 不猜测矩阵外组合 |
@@ -255,7 +256,15 @@ user goal
 - 警告、稳定错误码和未完成项；
 - 本 step 的模型调用、工具调用和耗时。
 
-AgentRun 结束条件：模型选择 `finish`，用户消息抢占，用户澄清暂停，预算耗尽，连续无进展，决策签名重复，或发生不可恢复错误。结束时必须生成 WorkReport，并区分完成、部分完成、失败、被中断和预算耗尽。
+每个 step 的 DAG 到达终态后，系统先调用已有 `TurnReportService.write_turn_report()`：
+
+1. `TurnReportService` 从持久化 Job、`ToolInvocation`、`ValidationResult`、已发布 `Artifact`、读取回答和结构化失败事实构造事实载荷。
+2. 通过 `ModelGateway.report(context, TurnReport)` 发起一次轮次报告模型调用。
+3. 模型不可用、输出无效或调用异常时，使用相同事实生成确定性回退报告，不把已经成功或警告的轮次改成失败。
+4. TurnReport 作为本轮最后一条 `assistant` 消息持久化，`metadata.kind=turn_report`，记录 `source=model|fallback` 和结构化失败原因；同一个轮次最多一条。
+5. TurnReport 只陈述给定事实，不复述读取回答，不包含来源标记、绝对路径或原始思维链。
+
+AgentRun 结束条件：模型选择 `finish`，用户消息抢占，用户澄清暂停，预算耗尽，连续无进展，决策签名重复，或发生不可恢复错误。每个 AgentStep 先产生自己的 TurnReport；AgentRun 结束时再基于所有 AgentStep 和 TurnReport 生成跨步骤 WorkReport，并区分完成、部分完成、失败、被中断和预算耗尽。
 
 ### 5.2 意图与约束
 
@@ -379,6 +388,8 @@ AgentRun 还必须执行进度门禁：
 2. 连续 2 个 step 没有新增证据、产物、验证事实或问题状态变化时，停止 AgentRun。
 3. 相同输入引用、相同 Intent 或相同决策签名不得重复执行。
 4. 任何时刻收到新的用户消息，当前 AgentRun 暂停或结束，由用户消息优先。
+
+TurnReport 的模型调用计入当前 step 的模型调用预算；确定性回退不额外调用模型。AgentRun 级 WorkReport 的聚合调用单独受 AgentRun 预算约束。
 
 ### 5.6 上下文与长文档检索
 
@@ -796,16 +807,17 @@ Worker 循环：
 3. 载入并校验当前轮次 Job DAG，重新计算就绪、等待前驱和被阻塞 Job。
 4. 按确定性拓扑顺序串行执行就绪 Job；每个 Job 完成验证和发布后才解锁后继。
 5. 每个阶段写入持久事件，包括 `job.waiting`、`job.started`、`artifact.ready` 和 `job.blocked`。
-6. 单个 DAG 到达终态后，如果 AgentRun 仍为 `active` 且预算可用，生成结构化 Observation 并请求下一份 AgentDecision；选择继续时创建内部 AgentStep 和新的不可变 DAG。
-7. AgentRun 选择 `finish`、预算耗尽、连续无进展或用户消息抢占时，生成 WorkReport 并聚合任务终态。
-8. 完成、中断或失败后释放租约。
-9. 若无任务，使用带抖动的短轮询等待，不忙循环；全局空闲不得触发新的自主 Intent。
+6. 单个 DAG 到达终态后，先调用现有 `TurnReportService` 写入一轮 TurnReport；报告模型失败时使用确定性回退。
+7. 如果 AgentRun 仍为 `active` 且预算可用，生成结构化 Observation 并请求下一份 AgentDecision；选择继续时创建内部 AgentStep 和新的不可变 DAG。
+8. AgentRun 选择 `finish`、预算耗尽、连续无进展或用户消息抢占时，聚合 step TurnReport 生成 AgentRun WorkReport，并聚合任务终态。
+9. 完成、中断或失败后释放租约。
+10. 若无任务，使用带抖动的短轮询等待，不忙循环；全局空闲不得触发新的自主 Intent。
 
 SQLite 事务使用 `BEGIN IMMEDIATE` 保护队列原子性。Worker 只存在一个实例，因此不引入分布式锁。
 
 ### 8.3 租约与崩溃恢复
 
-Worker 定期写入任务心跳。启动时，任何 `running`、`waiting_dependency`、`validating` 或 `repairing` 且租约过期的任务都转为 `interrupted`，其正在执行的 Job 同样转为 `interrupted`。活跃 AgentRun 同时转为 `interrupted`，保留已完成 step、Observation 和已发布结果，不自动续跑下一步。Scheduler 重新计算依赖事实并保留已发布结果：前驱已成功且产物有效的后继记录为可重新发起，必要前驱永久失败或产物不可用的后继转为 `blocked`；中断轮次不会自动续跑。用户必须明确选择原件或最新有效已发布工作副本/结果后重新发起，未验证 staging 文件和最后事件只保留用于诊断，不自动发布或复用。
+Worker 定期写入任务心跳。启动时，任何 `running`、`waiting_dependency`、`validating` 或 `repairing` 且租约过期的任务都转为 `interrupted`，其正在执行的 Job 同样转为 `interrupted`。活跃 AgentRun 同时转为 `interrupted`，保留已完成 step、Observation、TurnReport 和已发布结果，不自动续跑下一步。当前已有 TurnReport 由正常完成或失败路径调用 `TurnReportService` 写入；启动恢复不会自动补写缺失报告，避免把恢复事实伪装成新的模型执行结果。Scheduler 重新计算依赖事实并保留已发布结果：前驱已成功且产物有效的后继记录为可重新发起，必要前驱永久失败或产物不可用的后继转为 `blocked`；中断轮次不会自动续跑。用户必须明确选择原件或最新有效已发布工作副本/结果后重新发起，未验证 staging 文件和最后事件只保留用于诊断，不自动发布或复用。
 
 ### 8.4 事件传输
 
@@ -944,6 +956,8 @@ FastAPI 与 Pydantic 是 HTTP 请求、响应和 SSE 事件的唯一契约源。
 `TaskDetail.jobs` 至少返回 `job_id`、`job_type`、`status`、`depends_on`、`input_refs`、`target_format`、`dependency_state`、`result_artifact_id`、`result_group_id`、`result_artifact_ids`、`warnings` 和 `blocked_reason`。单文件结果使用 `result_artifact_id`；多文件逻辑结果集使用 `result_group_id` 和有序的 `result_artifact_ids`。任务详情必须能恢复完整 DAG，而不仅是线性事件列表。
 
 `TaskDetail` 还必须返回当前 `agent_run` 和按顺序排列的 `agent_steps` 摘要，至少包含动作、状态、决策摘要、预算、关联轮次、Observation 摘要、停止原因和最终 WorkReport 引用。AgentStep 不得返回原始思维链或完整模型响应。
+
+现有每轮 `turn_report` 作为普通 assistant 消息出现在 `messages` 中，至少通过 `metadata.kind=turn_report`、`metadata.source=model|fallback` 和 `metadata.failure_reason` 区分；未来 AgentRun WorkReport 使用独立 run 级引用。
 
 新增轮次请求：
 
@@ -1171,7 +1185,7 @@ uploaded_files
 | `turn_id` | TEXT FK | 轮次 |
 | `role` | TEXT | user/assistant/system_notice |
 | `content` | TEXT | 用户可见文本 |
-| `metadata_json` | JSON | 引用、澄清卡等结构化元数据 |
+| `metadata_json` | JSON | 引用、澄清卡和 `turn_report` 来源等结构化元数据 |
 | `created_at` | DATETIME | 创建时间 |
 
 ### 10.5 `uploads` 与 `uploaded_files`
@@ -1412,7 +1426,7 @@ JSON 中不保存完整模板正文，只保存完成任务所需的标记和定
 | `turn_id` | TEXT FK | 轮次 |
 | `job_id` | TEXT FK NULL | Job |
 | `job_attempt_id` | TEXT FK NULL | 执行尝试 |
-| `role` | TEXT | plan/template_map/generate/vision/validate |
+| `role` | TEXT | plan/template_map/generate/vision/report/validate |
 | `provider` | TEXT | 适配器名称 |
 | `model` | TEXT | 模型名 |
 | `status` | TEXT | succeeded/failed |
@@ -1504,6 +1518,7 @@ plan_dag(intent, capabilities, schema) -> validated JobDag
 map_template(manifest, data_profiles, schema) -> TemplateMapping
 generate_spec(context, output_schema) -> GenerationSpec
 vision(images_or_regions, prompt, output_schema) -> VisionObservation
+report(turn_facts, schema) -> TurnReport
 generate_work_report(run_facts, output_schema) -> WorkReport
 ```
 
@@ -1782,6 +1797,13 @@ SSE 事件处理：
 - 达到 6 step、15 分钟、模型或工具调用预算时，停止新增调用，保留已发布结果，WorkReport 标记预算耗尽和未完成项。
 - 用户消息到达时，AgentRun 进入 `waiting_user` 或 `completed`；未执行 step 不得在恢复后静默补跑。
 
+### 13.8 TurnReport 生成失败
+
+- TurnReport 模型调用失败、返回空内容或 Schema 无效时，使用同一持久化事实生成确定性回退报告。
+- 回退报告标记 `source=fallback`，不能把已成功或警告的 Job 改成失败，也不能生成不存在的产物链接。
+- 报告生成不是任务成功条件；任务状态由 DAG、验证和预算事实决定。
+- 每个 turn 最多一条 `turn_report` 消息，重试和重启不得重复调用或重复写入。
+
 ## 14. 安全与隐私
 
 ### 14.1 本地边界
@@ -1835,7 +1857,7 @@ SSE 事件处理：
 | 模板测试 | DOCX/XLSX/PPTX 四类标记、跨 run 标记、重复行、图片占位、可选区块和诊断码 |
 | 生成测试 | 无来源与多来源 GenerationSpec、六种直接目标格式、PDF 依赖转换和多 Job 隔离 |
 | 验证器测试 | 文件重开、编码、表格、样式断言、公式复算、图表引用、页面渲染、未验证和继承警告 |
-| 集成测试 | 真实 API、SQLite、Worker、AgentRun 多 step 循环、单步只读、预算耗尽、DAG Scheduler、SSE、转换链、结果组 ZIP 清单和固定模型适配器 |
+| 集成测试 | 真实 API、SQLite、Worker、TurnReport 模型成功/失败回退和单写入、AgentRun 多 step 循环、单步只读、预算耗尽、DAG Scheduler、SSE、转换链、结果组 ZIP 清单和固定模型适配器 |
 | Office 测试 | Windows 本机或 Windows CI 执行 COM 渲染、重算和目录更新 |
 
 ### 15.2 文档夹具
@@ -2067,6 +2089,7 @@ MVP 至少记录：
 13. 不允许在全局任务队列空闲时凭空创建自主任务或 Intent。
 14. 不允许 AgentRun 超过 6 step、连续 2 步只读、单 DAG 20 Job 或总计 15 分钟限制。
 15. 不保存或展示原始思维链，只保存结构化 Decision、Observation 和脱敏摘要。
+16. 每轮 TurnReport 必须复用现有 `TurnReportService` 和 `ModelGateway.report`，不得并行维护第二套报告生成逻辑；AgentRun WorkReport 只在其上聚合。
 
 ### 20.2 允许后续扩展但不预先实现
 

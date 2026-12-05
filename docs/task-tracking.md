@@ -115,7 +115,7 @@
 | 阻塞 | AR04 | 后端 | 预算、进度和防无限单步门禁 | AR02、AR03 | 固定 6 step、连续 2 只读、单 DAG 20 Job、AgentRun 15 分钟 |
 | 阻塞 | AR05 | 后端 | 已发布产物输入和单步只读 DAG | AR01、AR02 | 支持检查后基于 Observation 继续修复 |
 | 阻塞 | AR06 | 后端 | Worker、恢复和 SSE 集成 | AR03、AR04、AR05 | 用户消息优先，DAG 结束不等于 AgentRun 结束 |
-| 阻塞 | AR07 | 后端 | WorkReport 生成和任务详情 | AR06 | 报告只引用持久化事实，不展示思维链 |
+| 阻塞 | AR07 | 后端 | 复用 TurnReport 并生成 AgentRun WorkReport | AR06 | 保留现有每轮 TurnReport；新增跨 step WorkReport，报告只引用持久化事实，不展示思维链 |
 | 阻塞 | AR08 | 前端 | AgentRun 契约、API 和 SSE 适配 | AR01 | 使用生成类型，不手写重复枚举 |
 | 阻塞 | AR09 | 前端 | AgentRun 时间线、预算和用户抢占交互 | AR04、AR08 | 展示步骤、预算、停止原因和输入优先 |
 | 阻塞 | AR10 | 前端 | WorkReport、空状态和 Playwright 验收 | AR07、AR09 | 覆盖检查后修复、预算耗尽、用户抢占和报告 |

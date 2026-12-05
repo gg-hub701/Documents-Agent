@@ -27,6 +27,8 @@
 
 DAG 内部结构、拓扑执行、输入哈希、验证和发布规则保持不变。模型只拥有“选择下一步结构化决策”的自由，不拥有修改已生成 DAG 或直接操作文件的权限。
 
+现有基础：每个轮次已经由 `TurnReportService` 调用大模型生成 TurnReport，并作为一条 `turn_report` assistant 消息持久化；模型失败时使用确定性回退报告。本分工不重写这一机制，AR07 在其上增加 AgentRun 级聚合 WorkReport。
+
 ## 2. 固定约束
 
 | 约束 | 值 |
@@ -53,7 +55,7 @@ DAG 内部结构、拓扑执行、输入哈希、验证和发布规则保持不�
 | AR04 | 后端 | 预算、进度和防无限单步门禁 | AR02、AR03 | step/只读/Job/时长预算；决策签名去重；无进展检测；用户消息优先级 | 6 step、连续 2 只读、20 Job、15 分钟边界测试通过；重复决策和连续无进展停止 |
 | AR05 | 后端 | 已发布产物输入和单步只读 DAG | AR01、AR02 | Intent/CompileInput artifact refs；只读 step 引用最新有效工作副本；Observation 覆盖文件和区域 | 检查后修复可从先前产物继续；跨任务/staged/deleted 引用被拒绝；只读 DAG 不发布伪产物 |
 | AR06 | 后端 | Worker、恢复和 SSE 集成 | AR03、AR04、AR05 | Worker step 循环；AgentRun/AgentStep 持久事件；崩溃中断和用户抢占 | DAG 结束不提前写 task.finished；重启不静默续跑；事件可按 run/step 回放 |
-| AR07 | 后端 | WorkReport 生成和任务详情 | AR06 | `generate_work_report` 网关调用；结构化完成项、变更、验证、警告、预算耗尽和未完成项；TaskDetail 返回 run/steps/report | 完成/部分完成/失败/中断/预算耗尽报告正确；报告只引用持久化事实；敏感信息脱敏 |
+| AR07 | 后端 | 复用 TurnReport 并生成 AgentRun WorkReport | AR06 | 复用现有 `TurnReportService`、`ModelGateway.report` 和 `turn_report` 消息；新增跨 step WorkReport 聚合、预算耗尽和未完成项；TaskDetail 返回 run/steps/report | 每 step TurnReport 仍只写一次；WorkReport 正确聚合；模型失败回退不影响已成功 Job；报告只引用持久化事实；敏感信息脱敏 |
 | AR08 | 前端 | AgentRun 契约、API 和 SSE 适配 | AR01 | 生成类型、Query 模型、事件适配器、AgentRun/Step 详情加载 | 不手写重复枚举；断线重连后状态一致；run/step 事件去重 |
 | AR09 | 前端 | AgentRun 时间线、预算和用户抢占交互 | AR08、AR04 | AgentRun 时间线、步骤摘要、预算显示、只读上限提示、用户消息优先提示、WorkReport 入口 | 不展示思维链；1160/1280px 无重叠；澄清和用户新消息不覆盖自主步骤 |
 | AR10 | 前端 | WorkReport、空状态和 Playwright 验收 | AR07、AR09 | WorkReport 面板、预算耗尽、失败/部分完成、只读后修复 E2E | 覆盖检查后修复、连续只读上限、用户抢占、预算耗尽和报告展示 |
@@ -65,6 +67,7 @@ DAG 内部结构、拓扑执行、输入哈希、验证和发布规则保持不�
 负责：
 
 - `backend/app/agent/`
+- `backend/app/agent/report.py`（复用并扩展 TurnReport，不重复实现）
 - `backend/app/scheduling/`
 - `backend/app/worker/`
 - `backend/app/application/tasks.py`
