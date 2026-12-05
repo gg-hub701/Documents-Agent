@@ -24,13 +24,18 @@ from app.infrastructure.office.gate import OfficeComGate
 from app.scheduling.budget import BudgetLimits
 from app.settings import AppSettings
 from app.worker.artifact_publisher import ArtifactPublisher
-from app.worker.composite_executor import CompositeJobExecutor
+from app.worker.composite_executor import (
+    CompositeJobExecutor,
+    LegacyReadToolHandler,
+)
+from app.worker.csv_edit import CsvEditHandler
+from app.worker.csv_read import CsvReadHandler
 from app.worker.lease import LeaseManager
 from app.worker.office_edit import OfficeEditHandler
 from app.worker.office_read import OfficeReadHandler
 from app.worker.read_executor import ReadJobExecutor
 from app.worker.runner import WorkerRunner
-from app.worker.tool_registry import ToolHandler, ToolRegistry
+from app.worker.tool_registry import ToolRegistry
 
 
 class UnavailableModelGateway:
@@ -113,21 +118,39 @@ def build_worker_runner(
     )
     office_read = OfficeReadHandler()
     office_edit = OfficeEditHandler()
+    csv_read = CsvReadHandler()
+    csv_edit = CsvEditHandler()
+    legacy_handler = LegacyReadToolHandler(legacy_read)
     registry = ToolRegistry()
     registry.register(
         "document.read",
-        {SupportedFormat.TXT, SupportedFormat.MD, SupportedFormat.CSV},
-        cast(ToolHandler, legacy_read),
+        {SupportedFormat.TXT, SupportedFormat.MD},
+        legacy_handler,
     )
     registry.register(
         "document.read",
-        {SupportedFormat.DOCX, SupportedFormat.XLSX, SupportedFormat.PPTX},
+        {SupportedFormat.CSV},
+        csv_read,
+    )
+    registry.register(
+        "document.read",
+        {
+            SupportedFormat.DOCX,
+            SupportedFormat.XLSX,
+            SupportedFormat.PPTX,
+            SupportedFormat.PDF,
+        },
         office_read,
     )
     registry.register(
         "document.edit",
         {SupportedFormat.DOCX, SupportedFormat.XLSX, SupportedFormat.PPTX},
         office_edit,
+    )
+    registry.register(
+        "document.edit",
+        {SupportedFormat.CSV},
+        csv_edit,
     )
     registry.register("word.read", {SupportedFormat.DOCX}, office_read)
     registry.register("word.edit", {SupportedFormat.DOCX}, office_edit)
@@ -137,7 +160,9 @@ def build_worker_runner(
     registry.register("ppt.read", {SupportedFormat.PPTX}, office_read)
     registry.register("ppt.edit", {SupportedFormat.PPTX}, office_edit)
     registry.register("ppt.layout", {SupportedFormat.PPTX}, office_edit)
-    registry.register_metadata("pdf.read")
+    registry.register("csv.read", {SupportedFormat.CSV}, csv_read)
+    registry.register("csv.transform", {SupportedFormat.CSV}, csv_edit)
+    registry.register("pdf.read", {SupportedFormat.PDF}, office_read)
     publisher = ArtifactPublisher(
         session_factory=sessions,
         clock=clock,

@@ -55,13 +55,12 @@ DIRECT_GENERATION_FORMATS = frozenset(
     },
 )
 PDF_SPLIT_SOURCE = SupportedFormat.DOCX
-_EXCEL_RECALCULATION_SIGNALS = (
-    "重算",
-    "重新计算",
-    "公式",
-    "recalculate",
-    "recalculation",
-    "formula",
+_EXCEL_RECALCULATION_OPERATIONS = frozenset(
+    {
+        "excel.recalculate",
+        "excel.formula_recalculate",
+        "excel.calculate",
+    },
 )
 
 _DEFAULT_VERIFICATION: dict[JobType, tuple[str, ...]] = {
@@ -721,7 +720,8 @@ class PlanCompiler:
 
 
 def _requires_excel_recalculation(intent: Intent) -> bool:
-    intent_text = " ".join(
-        (intent.goal, *intent.hard_constraints, *intent.required_operations),
-    ).casefold()
-    return any(signal in intent_text for signal in _EXCEL_RECALCULATION_SIGNALS)
+    requested = {
+        operation.strip().casefold()
+        for operation in intent.required_operations
+    }
+    return bool(requested & _EXCEL_RECALCULATION_OPERATIONS)

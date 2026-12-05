@@ -273,6 +273,41 @@ async def test_invalid_edit_plan_does_not_create_output(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_validated_plan_is_retained_when_edit_execution_fails(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.docx"
+    document = Document()
+    document.add_paragraph("Only paragraph")
+    document.save(source)
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.GENERATE_SPEC: {
+                "operations": [
+                    {
+                        "operation": "replace_paragraph",
+                        "locator": {"part": "body", "paragraph_index": 99},
+                        "text": "Updated",
+                    },
+                ],
+                "refresh_fields": False,
+            },
+        },
+    )
+
+    result = await OfficeEditHandler().execute(
+        make_edit_context(source, "docx", gateway),
+    )
+
+    assert result.status == "failed"
+    assert result.plan_json is not None
+    plan = result.plan_json
+    operations = cast("list[dict[str, object]]", plan["operations"])
+    locator = cast("dict[str, object]", operations[0]["locator"])
+    assert locator["paragraph_index"] == 99
+
+
+@pytest.mark.asyncio
 async def test_reader_failure_does_not_expose_absolute_path(tmp_path: Path) -> None:
     source = tmp_path / "broken.docx"
     source.write_bytes(b"not a zip")

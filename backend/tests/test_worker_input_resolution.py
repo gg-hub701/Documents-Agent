@@ -163,6 +163,101 @@ def test_resolver_rejects_hash_mismatch(tmp_path: Path) -> None:
     assert exc_info.value.code == "TOOL_INPUT_INVALID"
 
 
+def test_resolver_rejects_invalid_role(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path)
+    task_id, turn_id, file_ids = create_task_with_turn(
+        database.sessions,
+        files=[("report.docx", "docx", {})],
+    )
+    body = b"office bytes"
+    _freeze_upload(database, str(file_ids["report.docx"]), body)
+    request = _request(
+        task_id,
+        turn_id,
+        (
+            (
+                "upload",
+                str(file_ids["report.docx"]),
+                "",
+                hashlib.sha256(body).hexdigest(),
+            ),
+        ),
+    )
+
+    with database.sessions() as session, pytest.raises(InputResolutionError) as exc_info:
+        resolve_job_inputs(session, database.settings.data_dir, request)
+
+    assert exc_info.value.code == "TOOL_INPUT_INVALID"
+
+
+def test_resolver_rejects_size_mismatch(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path)
+    task_id, turn_id, file_ids = create_task_with_turn(
+        database.sessions,
+        files=[("report.docx", "docx", {})],
+    )
+    body = b"office bytes"
+    _freeze_upload(database, str(file_ids["report.docx"]), body)
+    with database.sessions() as session:
+        uploaded = session.get(UploadedFile, str(file_ids["report.docx"]))
+        assert uploaded is not None
+        uploaded.size_bytes = len(body) + 1
+        session.commit()
+    request = _request(
+        task_id,
+        turn_id,
+        (
+            (
+                "upload",
+                str(file_ids["report.docx"]),
+                "source_file",
+                hashlib.sha256(body).hexdigest(),
+            ),
+        ),
+    )
+
+    with database.sessions() as session, pytest.raises(InputResolutionError) as exc_info:
+        resolve_job_inputs(session, database.settings.data_dir, request)
+
+    assert exc_info.value.code == "TOOL_INPUT_INVALID"
+
+
+def test_resolver_maps_unreadable_file_to_input_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = prepare_database(tmp_path)
+    task_id, turn_id, file_ids = create_task_with_turn(
+        database.sessions,
+        files=[("report.docx", "docx", {})],
+    )
+    body = b"office bytes"
+    _freeze_upload(database, str(file_ids["report.docx"]), body)
+    request = _request(
+        task_id,
+        turn_id,
+        (
+            (
+                "upload",
+                str(file_ids["report.docx"]),
+                "source_file",
+                hashlib.sha256(body).hexdigest(),
+            ),
+        ),
+    )
+
+    def fail_hash(path: Path) -> str:
+        del path
+        raise OSError("locked")
+
+    monkeypatch.setattr("app.worker.composite_executor._sha256", fail_hash)
+
+    with database.sessions() as session, pytest.raises(InputResolutionError) as exc_info:
+        resolve_job_inputs(session, database.settings.data_dir, request)
+
+    assert exc_info.value.code == "TOOL_INPUT_INVALID"
+
+
 def test_resolver_rejects_upload_owned_by_another_task(tmp_path: Path) -> None:
     database = prepare_database(tmp_path)
     _, _, other_file_ids = create_task_with_turn(

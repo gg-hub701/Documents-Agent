@@ -348,6 +348,23 @@ def test_persist_read_reuses_snapshot_for_same_upload(
     assert first.snapshot_id == second.snapshot_id
 
 
+def test_persist_read_reuse_does_not_duplicate_chunks_or_messages(
+    tmp_path: Path,
+) -> None:
+    fixture = make_read_publish_fixture(tmp_path)
+    fixture.publish()
+    fixture.publish()
+
+    with fixture.database.sessions() as session:
+        chunks = session.scalars(select(ContentChunk)).all()
+        messages = session.scalars(
+            select(Message).where(Message.role == "assistant"),
+        ).all()
+
+    assert len(chunks) == 1
+    assert len(messages) == 1
+
+
 def test_publish_edit_creates_published_artifact(tmp_path: Path) -> None:
     fixture = make_edit_publish_fixture(tmp_path)
 
@@ -363,6 +380,7 @@ def test_publish_edit_creates_published_artifact(tmp_path: Path) -> None:
     assert artifact.state == "published"
     assert artifact.kind == "result"
     assert artifact.sha256 == hashlib.sha256(fixture.valid_bytes).hexdigest()
+    assert artifact.metadata_json["file_name"] == "edited.docx"
     assert job.result_artifact_id == artifact.id
     assert not fixture.staged_output.exists()
 
