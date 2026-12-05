@@ -370,6 +370,37 @@ def test_persist_read_reuse_does_not_duplicate_chunks_or_messages(
     assert len(messages) == 1
 
 
+def test_persist_read_suppresses_assistant_message_for_auxiliary_read(
+    tmp_path: Path,
+) -> None:
+    fixture = make_read_publish_fixture(tmp_path)
+    with fixture.database.sessions() as session:
+        session.add(
+            Job(
+                task_id=fixture.request.task_id,
+                turn_id=fixture.request.turn_id,
+                plan_index=1,
+                job_type="edit",
+                goal="edit the same document",
+                status="planned",
+                dependency_state="ready",
+                artifact_slot="edit-1-output",
+                target_format="docx",
+                execution_spec_json={"tool": "document.edit", "arguments": {}},
+                created_at=fixed_clock().now(),
+            ),
+        )
+        session.commit()
+
+    fixture.publish()
+
+    with fixture.database.sessions() as session:
+        assistant_messages = session.scalars(
+            select(Message).where(Message.role == "assistant"),
+        ).all()
+    assert assistant_messages == []
+
+
 def test_publish_edit_creates_published_artifact(tmp_path: Path) -> None:
     fixture = make_edit_publish_fixture(tmp_path)
 

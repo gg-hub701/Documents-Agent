@@ -143,7 +143,15 @@ class ArtifactPublisher:
                     raise ValueError("existing snapshot hash does not match source")
                 snapshot_id = existing.id
 
-            if existing is None:
+            has_delivery_job = session.scalar(
+                select(Job.id)
+                .where(
+                    Job.turn_id == context.request.turn_id,
+                    Job.job_type != "read",
+                )
+                .limit(1),
+            )
+            if existing is None and has_delivery_job is None:
                 session.add(
                     Message(
                         task_id=context.request.task_id,
@@ -216,6 +224,7 @@ class ArtifactPublisher:
         report = ValidationPipeline(validators).run(
             ValidationContext(
                 path=output,
+                source_path=context.inputs[0].path,
                 file_format=output_format,
                 workspace_root=context.workspace_root,
                 expected=result.validation_expected,
