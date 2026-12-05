@@ -818,9 +818,10 @@
 
 .preview-panel {
   display: flex;
+  flex: 0 0 auto;
   flex-direction: column;
   gap: 12px;
-  min-height: 0;
+  min-height: auto;
 }
 
 .preview-panel-head {
