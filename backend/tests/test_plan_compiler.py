@@ -56,7 +56,7 @@ def test_read_intent_compiles_to_a_single_deliverable_free_job() -> None:
     assert plan.depths["read-1"] == 0
 
 
-def test_read_is_auxiliary_when_the_same_turn_also_edits() -> None:
+def test_read_and_edit_compile_to_separate_jobs() -> None:
     deck = profile(name="deck.pptx", file_format="pptx")
     plan = _compile(
         intent_payload(
@@ -68,7 +68,35 @@ def test_read_is_auxiliary_when_the_same_turn_also_edits() -> None:
         (deck,),
     )
 
-    assert plan.order == ("edit-1",)
+    assert plan.order == ("read-1", "edit-1")
+    assert [job.job_type for job in plan.dag.jobs] == [
+        JobType.READ,
+        JobType.EDIT,
+    ]
+
+
+def test_read_edit_and_convert_compile_to_one_job_per_type() -> None:
+    docx = profile(name="report.docx", file_format="docx")
+    plan = _compile(
+        intent_payload(
+            file_ids=(docx.file_id,),
+            task_kinds=("read", "edit", "convert"),
+            outputs=[{"label": "edited-pdf", "format": "pdf"}],
+            conversion_targets=[
+                {"source_format": "docx", "target_format": "pdf"},
+            ],
+        ),
+        _roles(docx),
+        (docx,),
+    )
+
+    assert plan.order == ("read-1", "edit-1", "convert-1")
+    assert [job.job_type for job in plan.dag.jobs] == [
+        JobType.READ,
+        JobType.EDIT,
+        JobType.CONVERT,
+    ]
+    assert plan.dag.by_id()["convert-1"].depends_on == ["edit-1"]
 
 
 def test_pdf_generation_splits_into_generate_then_convert() -> None:

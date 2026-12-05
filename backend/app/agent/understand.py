@@ -18,6 +18,7 @@ from app.agent.intent import (
     FileRoleCandidate,
     Intent,
     IntentFile,
+    ModelIntent,
     SuggestedAnswer,
     intake_errors,
 )
@@ -91,7 +92,10 @@ class UnderstandService:
             clarification_answers=request.clarification_answers,
         )
         try:
-            intent = await self._gateway.understand(context.to_payload(), Intent)
+            model_intent = await self._gateway.understand(
+                context.to_payload(),
+                ModelIntent,
+            )
         except ModelGatewayError as exc:
             raise DomainError(
                 (
@@ -105,6 +109,7 @@ class UnderstandService:
                     "problems": list(exc.details),
                 },
             ) from exc
+        intent = Intent.model_validate(model_intent.model_dump(mode="json"))
         return reconcile_intent(intent, context.files)
 
 

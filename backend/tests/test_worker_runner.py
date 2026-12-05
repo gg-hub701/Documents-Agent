@@ -43,7 +43,6 @@ from backend.tests.support.agent_fixtures import (
     clarification_payload,
     create_task_with_turn,
     fixed_clock,
-    generation_structure,
     intent_payload,
     prepare_database,
 )
@@ -416,20 +415,20 @@ async def test_reused_plan_reports_persisted_dependency_row_ids(
 ) -> None:
     database = prepare_database(tmp_path)
     clock = fixed_clock()
-    task_id, _, _ = create_task_with_turn(
+    task_id, _, file_ids = create_task_with_turn(
         database.sessions,
-        instruction="生成报告并转换为 PDF",
+        instruction="修改报告并转换为 PDF",
+        files=[("report.docx", "docx", {})],
     )
     gateway = FakeModelGateway(
         responses={
             ModelOperation.UNDERSTAND: intent_payload(
-                task_kinds=("generate_from_scratch",),
+                file_ids=(file_ids["report.docx"],),
+                task_kinds=("edit", "convert"),
                 outputs=[{"label": "report", "format": "pdf"}],
-                generation={
-                    "requested": True,
-                    "source_file_ids": [],
-                    "structure": generation_structure(target_format="pdf"),
-                },
+                conversion_targets=[
+                    {"source_format": "docx", "target_format": "pdf"},
+                ],
             ),
         },
     )
@@ -743,20 +742,20 @@ async def test_worker_heartbeats_while_a_job_is_running(tmp_path: Path) -> None:
 async def test_dependent_job_runs_after_its_predecessor(tmp_path: Path) -> None:
     database = prepare_database(tmp_path)
     clock = fixed_clock()
-    task_id, _, _ = create_task_with_turn(
+    task_id, _, file_ids = create_task_with_turn(
         database.sessions,
-        instruction="生成季度报告并转成 PDF",
+        instruction="修改季度报告并转成 PDF",
+        files=[("report.docx", "docx", {})],
     )
     gateway = FakeModelGateway(
         responses={
             ModelOperation.UNDERSTAND: intent_payload(
-                task_kinds=("generate_from_scratch",),
+                file_ids=(file_ids["report.docx"],),
+                task_kinds=("edit", "convert"),
                 outputs=[{"label": "季度报告打印版", "format": "pdf"}],
-                generation={
-                    "requested": True,
-                    "source_file_ids": [],
-                    "structure": generation_structure(target_format="pdf"),
-                },
+                conversion_targets=[
+                    {"source_format": "docx", "target_format": "pdf"},
+                ],
             ),
         },
     )
@@ -766,7 +765,7 @@ async def test_dependent_job_runs_after_its_predecessor(tmp_path: Path) -> None:
 
     assert result.turn_status is TurnStatus.SUCCEEDED
     assert [request.job_type for request in executor.requests] == [
-        "generate_from_scratch",
+        "edit",
         "convert",
     ]
     with database.sessions() as session:
@@ -787,20 +786,20 @@ async def test_dependent_job_runs_after_its_predecessor(tmp_path: Path) -> None:
 async def test_failed_predecessor_blocks_the_dependent_job(tmp_path: Path) -> None:
     database = prepare_database(tmp_path)
     clock = fixed_clock()
-    task_id, turn_id, _ = create_task_with_turn(
+    task_id, turn_id, file_ids = create_task_with_turn(
         database.sessions,
-        instruction="生成季度报告并转成 PDF",
+        instruction="修改季度报告并转成 PDF",
+        files=[("report.docx", "docx", {})],
     )
     gateway = FakeModelGateway(
         responses={
             ModelOperation.UNDERSTAND: intent_payload(
-                task_kinds=("generate_from_scratch",),
+                file_ids=(file_ids["report.docx"],),
+                task_kinds=("edit", "convert"),
                 outputs=[{"label": "季度报告打印版", "format": "pdf"}],
-                generation={
-                    "requested": True,
-                    "source_file_ids": [],
-                    "structure": generation_structure(target_format="pdf"),
-                },
+                conversion_targets=[
+                    {"source_format": "docx", "target_format": "pdf"},
+                ],
             ),
         },
     )

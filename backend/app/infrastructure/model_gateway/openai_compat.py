@@ -292,7 +292,12 @@ def _status_error(response: ProviderResponse) -> ModelGatewayError:
 
 
 _OPERATION_GUIDANCE: dict[ModelOperation, str] = {
-    ModelOperation.UNDERSTAND: "把用户指令与文件事实整理为结构化理解结果。",
+    ModelOperation.UNDERSTAND: (
+        "把用户指令与文件事实整理为结构化理解结果。"
+        "steps 必须按执行顺序拆分用户要求；每个 step 只允许一种 task_kind，"
+        "goal 写该步骤自己的目标。读取、编辑、转换等不同类型同时出现时，"
+        "必须分别输出多个 step，不得合并成一个 step。"
+    ),
     ModelOperation.PLAN_DAG: "把理解结果编译为可执行步骤计划。",
     ModelOperation.MAP_TEMPLATE: "把模板标记与数据画像映射为字段映射。",
     ModelOperation.GENERATE_SPEC: "把上下文整理为生成规格。",

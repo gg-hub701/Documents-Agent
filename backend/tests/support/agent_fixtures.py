@@ -232,6 +232,7 @@ def intent_payload(
     *,
     file_ids: Sequence[UUID] = (),
     task_kinds: Sequence[str] = ("read",),
+    steps: Sequence[dict[str, Any]] | None = None,
     goal: str = "读取文件并总结要点",
     selected_role: str = "source_file",
     outputs: Sequence[dict[str, Any]] = (),
@@ -239,8 +240,20 @@ def intent_payload(
     generation: dict[str, Any] | None = None,
     clarification: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    unique_kinds = list(dict.fromkeys(task_kinds))
+    step_payloads = (
+        list(steps)
+        if steps is not None
+        else [
+            {
+                "task_kind": kind,
+                "goal": goal if len(unique_kinds) == 1 else f"{goal}（{kind}）",
+            }
+            for kind in unique_kinds
+        ]
+    )
     return {
-        "task_kinds": list(task_kinds),
+        "steps": step_payloads,
         "goal": goal,
         "files": [
             {

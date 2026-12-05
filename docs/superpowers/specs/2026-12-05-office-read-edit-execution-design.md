@@ -477,4 +477,4 @@ output_label
   `OFFICE_VISUAL_VALIDATION_UNAVAILABLE` warning。
 - PDF OCR 依赖视觉模型；失败时保留文本层结果并产生 `PDF_OCR_UNAVAILABLE`
   warning。
-- 本批完成后再复用同一发布器接入转换、从零生成和模板生成。
+- 从零生成、模板生成和图像合成不在产品范围内，模型输出契约禁止产生这三种任务类型。

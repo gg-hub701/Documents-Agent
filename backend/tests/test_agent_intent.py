@@ -10,6 +10,7 @@ from app.agent.intent import (
     MAX_FILES_PER_TASK,
     ClarificationIntent,
     Intent,
+    ModelIntent,
     SuggestedAnswer,
     intake_errors,
 )
@@ -28,11 +29,61 @@ def test_minimal_read_intent_is_valid() -> None:
     assert intent.files == []
 
 
-def test_duplicate_task_kinds_are_rejected() -> None:
-    payload = intent_payload(task_kinds=("read", "read"))
+def test_repeated_step_types_are_preserved_but_task_kinds_are_unique() -> None:
+    payload = intent_payload(task_kinds=("read",))
+    payload["steps"] = [
+        {"task_kind": "read", "goal": "读取第一部分"},
+        {"task_kind": "read", "goal": "读取第二部分"},
+    ]
+
+    intent = Intent.model_validate(payload)
+
+    assert len(intent.steps) == 2
+    assert intent.task_kinds == ["read"]
+
+
+@pytest.mark.parametrize(
+    "task_kind",
+    ["template_generate", "generate_from_scratch", "image_compose"],
+)
+def test_model_intent_rejects_removed_generation_task_kinds(
+    task_kind: str,
+) -> None:
+    payload = intent_payload(task_kinds=(task_kind,))
 
     with pytest.raises(ValidationError):
-        Intent.model_validate(payload)
+        ModelIntent.model_validate(payload)
+
+
+def test_model_intent_schema_only_exposes_supported_task_kinds() -> None:
+    schema = ModelIntent.model_json_schema()
+    kinds = schema["$defs"]["ModelIntentTaskKind"]["enum"]
+
+    assert kinds == ["read", "edit", "convert"]
+
+
+def test_model_intent_still_allows_image_format_conversion() -> None:
+    intent = ModelIntent.model_validate(
+        intent_payload(
+            file_ids=(uuid4(),),
+            task_kinds=("convert",),
+            conversion_targets=[
+                {"source_format": "png", "target_format": "jpeg"},
+            ],
+        ),
+    )
+
+    assert intent.steps[0].task_kind.value == "convert"
+    assert intent.conversion_targets[0].target_format.value == "jpeg"
+
+
+def test_model_intent_requires_explicit_task_steps() -> None:
+    schema = ModelIntent.model_json_schema()
+
+    assert "steps" in schema["required"]
+    assert "task_kinds" not in schema["properties"]
+    step_schema = schema["$defs"]["ModelIntentStep"]
+    assert set(step_schema["required"]) == {"task_kind", "goal"}
 
 
 def test_selected_role_must_be_a_candidate() -> None:
