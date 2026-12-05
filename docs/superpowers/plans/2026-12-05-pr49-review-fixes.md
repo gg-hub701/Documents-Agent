@@ -49,10 +49,10 @@
 - Produces: `GET /api/v1/tasks/{task_id}/template-inspections/{inspection_id}`
 - Produces: `TemplateInspectionDetail` with diagnostics, required fields, mappings, and data sources.
 
-- [ ] Write API tests for a valid inspection and for a cross-task inspection ID.
-- [ ] Run the API tests and confirm the endpoint is missing.
-- [ ] Add DTOs, the task-scoped SQLAlchemy query, and route registration.
-- [ ] Re-run API tests.
+- [x] Write API tests for a valid inspection and for a cross-task inspection ID.
+- [x] Run the API tests and confirm the endpoint is missing.
+- [x] Add DTOs, the task-scoped SQLAlchemy query, and route registration.
+- [x] Re-run API tests.
 
 ### Task 3: Integrate diagnostics into the production conversation
 
