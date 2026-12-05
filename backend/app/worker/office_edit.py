@@ -75,6 +75,7 @@ def _execution_output_label(context: ToolContext) -> str | None:
 def _apply_plan(
     context: ToolContext,
     source: ResolvedInput,
+    snapshot: DocumentSnapshot,
     plan: BaseModel,
     output: Path,
 ) -> tuple[list[str], dict[str, object]]:
@@ -121,7 +122,7 @@ def _apply_plan(
             workspace_root=context.workspace_root,
             plan=plan,
         )
-        return list(result.warnings), {}
+        return list(result.warnings), _ppt_expected(plan, snapshot)
     raise TypeError(f"unsupported edit plan: {type(plan).__name__}")
 
 
@@ -138,7 +139,92 @@ def _word_expected(plan: WordEditPlan) -> dict[str, object]:
         for operation in plan.operations
         if operation.text is not None and operation.text.strip()
     ]
-    return {"contains": values} if values else {}
+    formatting = [
+        {
+            "locator": operation.locator,
+            **{
+                name: value
+                for name, value in (
+                    ("style_name", operation.style_name),
+                    ("font_name", operation.font_name),
+                    ("font_color", operation.font_color),
+                    ("font_size_pt", operation.font_size_pt),
+                    ("bold", operation.bold),
+                    ("italic", operation.italic),
+                    ("underline", operation.underline),
+                    ("alignment", operation.alignment),
+                    ("line_spacing", operation.line_spacing),
+                    ("space_before_pt", operation.space_before_pt),
+                    ("space_after_pt", operation.space_after_pt),
+                    ("first_line_indent_pt", operation.first_line_indent_pt),
+                    ("left_indent_pt", operation.left_indent_pt),
+                    ("right_indent_pt", operation.right_indent_pt),
+                    ("page_break_before", operation.page_break_before),
+                )
+                if value is not None
+            },
+        }
+        for operation in plan.operations
+        if operation.operation == "format_paragraph"
+    ]
+    expected: dict[str, object] = {}
+    if values:
+        expected["contains"] = values
+    if formatting:
+        expected["formatting"] = formatting
+    margins = [
+        {
+            "section_index": operation.section_index,
+            "margins_pt": operation.margins_pt,
+        }
+        for operation in plan.operations
+        if operation.operation == "set_margins"
+    ]
+    if margins:
+        expected["margins"] = margins
+    return expected
+
+
+def _ppt_expected(
+    plan: PowerPointEditPlan,
+    snapshot: DocumentSnapshot,
+) -> dict[str, object]:
+    formatting = [
+        {
+            "slide_index": operation.slide_index,
+            "shape_id": operation.shape_id,
+            **{
+                name: value
+                for name, value in (
+                    ("table_row", operation.table_row),
+                    ("table_column", operation.table_column),
+                    ("font_name", operation.font_name),
+                    ("font_color", operation.font_color),
+                    ("font_size_pt", operation.font_size_pt),
+                    ("bold", operation.bold),
+                    ("italic", operation.italic),
+                )
+                if value is not None
+            },
+        }
+        for operation in plan.operations
+        if operation.operation == "format_shape"
+    ]
+    slide_count = int(snapshot.metadata.get("slide_count", 0))
+    theme_colors: dict[str, str] = {}
+    for operation in plan.operations:
+        if operation.operation in {"add_slide", "duplicate_slide"}:
+            slide_count += 1
+        elif operation.operation == "delete_slide":
+            slide_count -= 1
+        elif operation.operation == "set_theme_colors":
+            theme_colors.update(operation.theme_colors)
+    expected: dict[str, object] = {"slide_count": max(0, slide_count)}
+    if formatting:
+        expected["formatting"] = formatting
+    if theme_colors:
+        expected["theme_colors"] = theme_colors
+    return expected
 
 
 class OfficeEditHandler:
@@ -176,24 +262,13 @@ class OfficeEditHandler:
             )
         plan_json = plan.model_dump(mode="json")
         audit = edit_plan_audit(plan_json)
-        if isinstance(plan, PowerPointEditPlan) and any(
-            operation.operation == "add_picture" or operation.image_path
-            for operation in plan.operations
-        ):
-            return ToolResult(
-                status="failed",
-                summary="本批不支持 PowerPoint 图片编辑",
-                error_code="EDIT_OPERATION_UNSUPPORTED",
-                error_message="本批不支持 PowerPoint 图片编辑",
-                plan_json=plan_json,
-                evidence={"plan_sha256": audit["plan_sha256"]},
-            )
         output = context.staged_dir / f"result.{source.format.value}"
         try:
             warnings, expected = await asyncio.to_thread(
                 _apply_plan,
                 context,
                 source,
+                snapshot,
                 plan,
                 output,
             )

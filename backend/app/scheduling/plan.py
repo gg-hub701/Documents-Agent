@@ -1,7 +1,8 @@
 """Job DAG plan objects produced by the Plan Compiler (``Design.md`` 5.4).
 
-The plan is a pure value object: it references uploads, plan-local job ids,
-planned artifact slots and registered tools, never absolute file paths.
+The plan is a pure value object: it references uploads or published artifacts,
+plan-local job ids, planned artifact slots and registered tools, never absolute
+file paths.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ class PlanLimits(ContractModel):
 
 
 class PlanInputRef(ContractModel):
-    kind: Literal["uploaded_file", "job_artifact"]
+    kind: Literal["uploaded_file", "artifact", "job_artifact"]
     id: str = Field(min_length=1, max_length=200)
     role: FileRole
     ordinal: int = Field(ge=0)

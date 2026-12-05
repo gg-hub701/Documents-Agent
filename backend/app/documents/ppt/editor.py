@@ -6,18 +6,20 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, Literal
 
 from lxml import etree
-from PIL import Image
 from pptx import Presentation
+from pptx.dml.color import RGBColor
 from pptx.enum.text import PP_ALIGN
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+from pptx.oxml.ns import qn
 from pptx.shapes.base import BaseShape
 from pptx.shapes.group import GroupShape
 from pptx.util import Pt
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.documents.ppt.reader import read_powerpoint_snapshot
 from app.documents.snapshot import DocumentToolError
@@ -25,23 +27,43 @@ from app.infrastructure.paths import PathForbiddenError, ensure_within
 
 PowerPointOperationName = Literal[
     "replace_shape_text",
+    "replace_table_cell",
     "format_shape",
     "move_shape",
     "align_shape",
-    "add_picture",
+    "distribute_shapes",
     "set_notes",
     "add_slide",
+    "duplicate_slide",
     "delete_shape",
     "delete_slide",
     "reorder_slides",
     "set_theme_font",
+    "set_theme_colors",
 ]
 PowerPointAlignment = Literal["left", "center", "right"]
+PowerPointDistribution = Literal["horizontal", "vertical"]
 _ALIGNMENTS = {
     "left": PP_ALIGN.LEFT,
     "center": PP_ALIGN.CENTER,
     "right": PP_ALIGN.RIGHT,
 }
+_THEME_COLOR_KEYS = frozenset(
+    {
+        "dk1",
+        "lt1",
+        "dk2",
+        "lt2",
+        "accent1",
+        "accent2",
+        "accent3",
+        "accent4",
+        "accent5",
+        "accent6",
+        "hlink",
+        "folHlink",
+    },
+)
 
 
 class PowerPointEditError(DocumentToolError):
@@ -55,7 +77,10 @@ class PowerPointEditOperation(BaseModel):
     slide_index: int | None = Field(default=None, ge=0)
     shape_id: int | None = Field(default=None, ge=1)
     text: str | None = None
+    table_row: int | None = Field(default=None, ge=0)
+    table_column: int | None = Field(default=None, ge=0)
     font_name: str | None = None
+    font_color: str | None = Field(default=None, pattern=r"^[0-9A-Fa-f]{6}$")
     font_size_pt: float | None = Field(default=None, gt=0, le=400)
     bold: bool | None = None
     italic: bool | None = None
@@ -67,9 +92,27 @@ class PowerPointEditOperation(BaseModel):
     top: int | None = Field(default=None, ge=0)
     width: int | None = Field(default=None, gt=0)
     height: int | None = Field(default=None, gt=0)
-    image_path: str | None = None
     layout_index: int | None = Field(default=None, ge=0)
     slide_order: list[int] = Field(default_factory=list[int])
+    shape_ids: list[int] = Field(default_factory=list[int])
+    distribution: PowerPointDistribution | None = None
+    theme_colors: dict[str, str] = Field(default_factory=dict[str, str])
+
+    @field_validator("theme_colors")
+    @classmethod
+    def _theme_colors_are_supported(cls, value: dict[str, str]) -> dict[str, str]:
+        invalid_keys = sorted(set(value) - _THEME_COLOR_KEYS)
+        if invalid_keys:
+            raise ValueError(f"unsupported theme color keys: {invalid_keys}")
+        invalid_values = [
+            name
+            for name, color in value.items()
+            if len(color) != 6
+            or any(character not in "0123456789abcdefABCDEF" for character in color)
+        ]
+        if invalid_values:
+            raise ValueError(f"invalid theme colors: {invalid_values}")
+        return value
 
 
 class PowerPointEditPlan(BaseModel):
@@ -181,30 +224,81 @@ def _replace_shape_text(operation: PowerPointEditOperation, slide: Any) -> None:
     shape.text_frame.text = operation.text
 
 
-def _run_fonts(shape: BaseShape) -> list[Any]:
+def _table_cell(shape: BaseShape, operation: PowerPointEditOperation) -> Any:
+    if not getattr(shape, "has_table", False):
+        raise PowerPointEditError(
+            "SHAPE_NOT_TABLE",
+            "The selected shape has no table",
+        )
+    if operation.table_row is None or operation.table_column is None:
+        raise PowerPointEditError(
+            "INVALID_OPERATION",
+            "Table operations require table_row and table_column",
+        )
+    try:
+        return shape.table.cell(operation.table_row, operation.table_column)
+    except IndexError as exc:
+        raise PowerPointEditError(
+            "INVALID_LOCATOR",
+            "Table cell is out of range",
+        ) from exc
+
+
+def _replace_table_cell(operation: PowerPointEditOperation, slide: Any) -> None:
+    if operation.text is None:
+        raise PowerPointEditError(
+            "INVALID_OPERATION",
+            "replace_table_cell requires text",
+        )
+    cell = _table_cell(_shape(slide, operation.shape_id), operation)
+    cell.text = operation.text
+
+
+def _text_containers(
+    shape: BaseShape,
+    operation: PowerPointEditOperation | None = None,
+) -> list[Any]:
     if getattr(shape, "has_text_frame", False):
-        return [
-            run
-            for paragraph in shape.text_frame.paragraphs
-            for run in paragraph.runs
-        ]
+        return [shape.text_frame]
     if getattr(shape, "has_table", False):
+        if (
+            operation is not None
+            and operation.table_row is not None
+            and operation.table_column is not None
+        ):
+            cell = _table_cell(shape, operation)
+            return [cell.text_frame]
         return [
-            run
+            cell.text_frame
             for row in shape.table.rows
             for cell in row.cells
-            for paragraph in cell.text_frame.paragraphs
+        ]
+    return []
+
+
+def _run_fonts(
+    shape: BaseShape,
+    operation: PowerPointEditOperation | None = None,
+) -> list[Any]:
+    text_frames = _text_containers(shape, operation)
+    if text_frames:
+        return [
+            run
+            for text_frame in text_frames
+            for paragraph in text_frame.paragraphs
             for run in paragraph.runs
         ]
     return []
 
 
 def _apply_fonts(operation: PowerPointEditOperation, shape: BaseShape) -> None:
-    for run in _run_fonts(shape):
+    for run in _run_fonts(shape, operation):
         if operation.font_name is not None:
             run.font.name = operation.font_name
         if operation.font_size_pt is not None:
             run.font.size = Pt(operation.font_size_pt)
+        if operation.font_color is not None:
+            run.font.color.rgb = RGBColor.from_string(operation.font_color.upper())
         if operation.bold is not None:
             run.font.bold = operation.bold
         if operation.italic is not None:
@@ -213,22 +307,25 @@ def _apply_fonts(operation: PowerPointEditOperation, shape: BaseShape) -> None:
 
 def _format_shape(operation: PowerPointEditOperation, slide: Any) -> None:
     shape = _shape(slide, operation.shape_id)
-    if not getattr(shape, "has_text_frame", False):
+    text_frames = _text_containers(shape, operation)
+    if not text_frames:
         raise PowerPointEditError(
             "SHAPE_NOT_TEXT",
-            "The selected shape has no text frame",
+            "The selected shape has no editable text",
         )
     _apply_fonts(operation, shape)
     if operation.alignment is not None:
-        for paragraph in shape.text_frame.paragraphs:
-            paragraph.alignment = _ALIGNMENTS[operation.alignment]
-    for paragraph in shape.text_frame.paragraphs:
-        if operation.space_before_pt is not None:
-            paragraph.space_before = Pt(operation.space_before_pt)
-        if operation.space_after_pt is not None:
-            paragraph.space_after = Pt(operation.space_after_pt)
-        if operation.line_spacing is not None:
-            paragraph.line_spacing = operation.line_spacing
+        for text_frame in text_frames:
+            for paragraph in text_frame.paragraphs:
+                paragraph.alignment = _ALIGNMENTS[operation.alignment]
+    for text_frame in text_frames:
+        for paragraph in text_frame.paragraphs:
+            if operation.space_before_pt is not None:
+                paragraph.space_before = Pt(operation.space_before_pt)
+            if operation.space_after_pt is not None:
+                paragraph.space_after = Pt(operation.space_after_pt)
+            if operation.line_spacing is not None:
+                paragraph.line_spacing = operation.line_spacing
 
 
 def _geometry(operation: PowerPointEditOperation) -> dict[str, int]:
@@ -264,38 +361,43 @@ def _align_shape(
         shape.left = int(presentation.slide_width - shape.width)
 
 
-def _add_picture(
+def _distribute_shapes(
     operation: PowerPointEditOperation,
     slide: Any,
-    workspace_root: Path,
 ) -> None:
-    if operation.image_path is None:
+    if operation.distribution is None:
         raise PowerPointEditError(
             "INVALID_OPERATION",
-            "add_picture requires image_path",
+            "distribute_shapes requires distribution",
         )
-    try:
-        image_path = ensure_within(workspace_root, Path(operation.image_path))
-    except PathForbiddenError as exc:
-        raise PowerPointEditError("PATH_FORBIDDEN", str(exc)) from exc
-    if not image_path.is_file():
-        raise PowerPointEditError("IMAGE_NOT_FOUND", "Picture does not exist")
-    try:
-        with Image.open(image_path) as image:
-            image.verify()
-    except Exception as exc:
+    if len(operation.shape_ids) < 3:
         raise PowerPointEditError(
-            "IMAGE_INVALID",
-            "Picture cannot be decoded",
-        ) from exc
-    geometry = _geometry(operation)
-    slide.shapes.add_picture(
-        str(image_path),
-        geometry.get("left", 0),
-        geometry.get("top", 0),
-        width=geometry.get("width"),
-        height=geometry.get("height"),
+            "INVALID_OPERATION",
+            "distribute_shapes requires at least three shapes",
+        )
+    shapes = [_shape(slide, shape_id) for shape_id in operation.shape_ids]
+    horizontal = operation.distribution == "horizontal"
+    ordered = sorted(
+        shapes,
+        key=lambda shape: (shape.left if horizontal else shape.top),
     )
+    start = ordered[0].left if horizontal else ordered[0].top
+    end_shape = ordered[-1]
+    end = (
+        end_shape.left + end_shape.width
+        if horizontal
+        else end_shape.top + end_shape.height
+    )
+    total_size = sum(shape.width if horizontal else shape.height for shape in ordered)
+    gap = (end - start - total_size) / (len(ordered) - 1)
+    cursor = start
+    for shape in ordered:
+        if horizontal:
+            shape.left = int(round(cursor))
+            cursor += shape.width + gap
+        else:
+            shape.top = int(round(cursor))
+            cursor += shape.height + gap
 
 
 def _delete_shape(operation: PowerPointEditOperation, slide: Any) -> None:
@@ -328,6 +430,48 @@ def _add_slide(
         else:
             box = added.shapes.add_textbox(500000, 400000, 6000000, 900000)
             box.text_frame.text = operation.text
+
+
+def _duplicate_slide(
+    operation: PowerPointEditOperation,
+    presentation: Presentation,
+) -> None:
+    source = _slide(presentation, operation.slide_index)
+    copied = presentation.slides.add_slide(source.slide_layout)
+    for shape in list(copied.shapes):
+        shape._element.getparent().remove(shape._element)
+    source_bg = source.element.cSld.bg
+    if source_bg is not None:
+        copied.element.cSld.insert(0, deepcopy(source_bg))
+    for element in source.shapes._spTree.iterchildren():
+        if element.tag in {qn("p:nvGrpSpPr"), qn("p:grpSpPr")}:
+            continue
+        cloned = deepcopy(element)
+        for descendant in cloned.iter():
+            for attribute in (qn("r:embed"), qn("r:link"), qn("r:id")):
+                relationship_id = descendant.get(attribute)
+                if relationship_id is None:
+                    continue
+                relationship = source.part.rels.get(relationship_id)
+                if relationship is None:
+                    continue
+                if relationship.is_external:
+                    new_id = copied.part.relate_to(
+                        relationship.target_ref,
+                        relationship.reltype,
+                        is_external=True,
+                    )
+                else:
+                    new_id = copied.part.relate_to(
+                        relationship.target_part,
+                        relationship.reltype,
+                    )
+                descendant.set(attribute, new_id)
+        copied.shapes._spTree.append(cloned)
+    if source.has_notes_slide and source.notes_slide.notes_text_frame is not None:
+        copied.notes_slide.notes_text_frame.text = (
+            source.notes_slide.notes_text_frame.text
+        )
 
 
 def _delete_slide(operation: PowerPointEditOperation, presentation: Presentation) -> None:
@@ -401,6 +545,46 @@ def _set_theme_font(
                 run.font.name = operation.font_name
 
 
+def _set_theme_colors(
+    operation: PowerPointEditOperation,
+    presentation: Presentation,
+) -> None:
+    if not operation.theme_colors:
+        raise PowerPointEditError(
+            "INVALID_OPERATION",
+            "set_theme_colors requires theme_colors",
+        )
+    theme_parts = set()
+    namespace = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    namespaces = {"a": namespace}
+    for slide_master in presentation.slide_masters:
+        for relationship in slide_master.part.rels.values():
+            if relationship.reltype != RT.THEME:
+                continue
+            part = relationship.target_part
+            if str(part.partname) in theme_parts:
+                continue
+            theme_parts.add(str(part.partname))
+            root = etree.fromstring(part.blob)
+            scheme = root.find(".//a:clrScheme", namespaces)
+            if scheme is None:
+                continue
+            for name, color in operation.theme_colors.items():
+                slot = scheme.find(f"a:{name}", namespaces)
+                if slot is None:
+                    continue
+                for child in list(slot):
+                    slot.remove(child)
+                rgb = etree.SubElement(slot, f"{{{namespace}}}srgbClr")
+                rgb.set("val", color.upper())
+            part._blob = etree.tostring(
+                root,
+                xml_declaration=True,
+                encoding="UTF-8",
+                standalone=True,
+            )
+
+
 def edit_powerpoint_document(
     source_path: str | Path,
     output_path: str | Path,
@@ -410,7 +594,6 @@ def edit_powerpoint_document(
 ) -> PowerPointEditResult:
     """Apply validated PPTX operations to a new, re-openable presentation."""
     source, output = _resolve_paths(source_path, output_path, workspace_root)
-    root = Path(workspace_root).expanduser().resolve()
     source_hash = _sha256(source)
     temporary: Path | None = None
     try:
@@ -418,6 +601,11 @@ def edit_powerpoint_document(
         for operation in plan.operations:
             if operation.operation == "replace_shape_text":
                 _replace_shape_text(
+                    operation,
+                    _slide(presentation, operation.slide_index),
+                )
+            elif operation.operation == "replace_table_cell":
+                _replace_table_cell(
                     operation,
                     _slide(presentation, operation.slide_index),
                 )
@@ -439,11 +627,10 @@ def edit_powerpoint_document(
                     _slide(presentation, operation.slide_index),
                     presentation,
                 )
-            elif operation.operation == "add_picture":
-                _add_picture(
+            elif operation.operation == "distribute_shapes":
+                _distribute_shapes(
                     operation,
                     _slide(presentation, operation.slide_index),
-                    root,
                 )
             elif operation.operation == "set_notes":
                 if operation.text is None:
@@ -456,6 +643,8 @@ def edit_powerpoint_document(
                 )
             elif operation.operation == "add_slide":
                 _add_slide(operation, presentation)
+            elif operation.operation == "duplicate_slide":
+                _duplicate_slide(operation, presentation)
             elif operation.operation == "delete_shape":
                 _delete_shape(
                     operation,
@@ -467,6 +656,8 @@ def edit_powerpoint_document(
                 _reorder_slides(operation, presentation)
             elif operation.operation == "set_theme_font":
                 _set_theme_font(operation, presentation)
+            elif operation.operation == "set_theme_colors":
+                _set_theme_colors(operation, presentation)
 
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(

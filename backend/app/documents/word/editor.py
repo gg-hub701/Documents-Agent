@@ -13,7 +13,7 @@ from docx import Document
 from docx.document import Document as DocumentObject
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
-from docx.shared import Pt
+from docx.shared import Pt, RGBColor
 from docx.text.paragraph import Paragraph
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -25,7 +25,11 @@ from app.infrastructure.paths import PathForbiddenError, ensure_within
 WordOperationName = Literal[
     "replace_paragraph",
     "format_paragraph",
+    "insert_paragraph",
+    "delete_paragraph",
     "replace_cell",
+    "insert_table_row",
+    "delete_table_row",
     "set_margins",
 ]
 WordAlignment = Literal["left", "center", "right", "justify", "distribute"]
@@ -67,6 +71,7 @@ class WordEditOperation(BaseModel):
     text: str | None = None
     style_name: str | None = None
     font_name: str | None = None
+    font_color: str | None = Field(default=None, pattern=r"^[0-9A-Fa-f]{6}$")
     font_size_pt: float | None = Field(default=None, gt=0, le=200)
     bold: bool | None = None
     italic: bool | None = None
@@ -75,8 +80,13 @@ class WordEditOperation(BaseModel):
     line_spacing: float | None = Field(default=None, gt=0, le=10)
     space_before_pt: float | None = Field(default=None, ge=0, le=500)
     space_after_pt: float | None = Field(default=None, ge=0, le=500)
+    first_line_indent_pt: float | None = Field(default=None, ge=0, le=500)
+    left_indent_pt: float | None = Field(default=None, ge=0, le=500)
+    right_indent_pt: float | None = Field(default=None, ge=0, le=500)
+    page_break_before: bool | None = None
     section_index: int | None = Field(default=None, ge=0)
     margins_pt: dict[str, float] = Field(default_factory=dict[str, float])
+    row_values: list[str] = Field(default_factory=list[str])
 
     @model_validator(mode="after")
     def _locator_indices_are_non_negative(self) -> Self:
@@ -170,6 +180,61 @@ def _replace_paragraph_text(paragraph: Paragraph, text: str) -> None:
         paragraph.add_run(text)
 
 
+def _insert_paragraph(
+    document: DocumentObject,
+    operation: WordEditOperation,
+) -> None:
+    part = str(operation.locator.get("part", "body"))
+    paragraph_index = _required_locator_index(operation.locator, "paragraph_index")
+    if part == "body":
+        paragraphs = document.paragraphs
+        add_paragraph = document.add_paragraph
+    else:
+        section_index = _required_locator_index(operation.locator, "section_index")
+        try:
+            section = document.sections[section_index]
+        except IndexError as exc:
+            raise WordEditError(
+                "INVALID_LOCATOR",
+                "Section index is out of range",
+            ) from exc
+        if part == "header":
+            container = section.header
+        elif part == "footer":
+            container = section.footer
+        else:
+            raise WordEditError("INVALID_LOCATOR", f"Unsupported Word part: {part}")
+        paragraphs = container.paragraphs
+        add_paragraph = container.add_paragraph
+    if paragraph_index > len(paragraphs):
+        raise WordEditError(
+            "INVALID_LOCATOR",
+            "Paragraph insertion index is out of range",
+        )
+    try:
+        if paragraph_index == len(paragraphs):
+            add_paragraph(operation.text or "", operation.style_name)
+        else:
+            paragraphs[paragraph_index].insert_paragraph_before(
+                operation.text or "",
+                operation.style_name,
+            )
+    except KeyError as exc:
+        raise WordEditError(
+            "STYLE_NOT_FOUND",
+            f"Word style does not exist: {operation.style_name}",
+        ) from exc
+
+
+def _delete_paragraph(document: DocumentObject, operation: WordEditOperation) -> None:
+    paragraph = _paragraph_from_locator(document, operation.locator)
+    element = paragraph._p
+    parent = element.getparent()
+    if parent is None:
+        raise WordEditError("INVALID_LOCATOR", "Paragraph cannot be removed")
+    parent.remove(element)
+
+
 def _apply_alignment(paragraph: Paragraph, alignment: WordAlignment) -> None:
     paragraph.alignment = _ALIGNMENTS[alignment]
 
@@ -186,6 +251,8 @@ def _apply_run_format(
             fonts.set(qn("w:eastAsia"), operation.font_name)
         if operation.font_size_pt is not None:
             run.font.size = Pt(operation.font_size_pt)
+        if operation.font_color is not None:
+            run.font.color.rgb = RGBColor.from_string(operation.font_color.upper())
         if operation.bold is not None:
             run.bold = operation.bold
         if operation.italic is not None:
@@ -215,6 +282,16 @@ def _apply_paragraph_format(
         paragraph.paragraph_format.space_before = Pt(operation.space_before_pt)
     if operation.space_after_pt is not None:
         paragraph.paragraph_format.space_after = Pt(operation.space_after_pt)
+    if operation.first_line_indent_pt is not None:
+        paragraph.paragraph_format.first_line_indent = Pt(
+            operation.first_line_indent_pt,
+        )
+    if operation.left_indent_pt is not None:
+        paragraph.paragraph_format.left_indent = Pt(operation.left_indent_pt)
+    if operation.right_indent_pt is not None:
+        paragraph.paragraph_format.right_indent = Pt(operation.right_indent_pt)
+    if operation.page_break_before is not None:
+        paragraph.paragraph_format.page_break_before = operation.page_break_before
     _apply_run_format(paragraph, operation)
 
 
@@ -231,6 +308,35 @@ def _apply_cell_replacement(
         document.tables[table_index].cell(row, column).text = operation.text
     except IndexError as exc:
         raise WordEditError("INVALID_LOCATOR", "Table cell is out of range") from exc
+
+
+def _table_row_operation(
+    document: DocumentObject,
+    operation: WordEditOperation,
+) -> None:
+    table_index = _required_locator_index(operation.locator, "table_index")
+    row_index = _required_locator_index(operation.locator, "row")
+    try:
+        table = document.tables[table_index]
+    except IndexError as exc:
+        raise WordEditError("INVALID_LOCATOR", "Table index is out of range") from exc
+    if operation.operation == "delete_table_row":
+        if row_index >= len(table.rows):
+            raise WordEditError("INVALID_LOCATOR", "Table row is out of range")
+        table._tbl.remove(table.rows[row_index]._tr)
+        return
+    if row_index > len(table.rows):
+        raise WordEditError("INVALID_LOCATOR", "Table row insertion index is out of range")
+    row = table.add_row()
+    if row_index < len(table.rows) - 1:
+        table.rows[row_index]._tr.addprevious(row._tr)
+    for column, value in enumerate(operation.row_values):
+        if column >= len(row.cells):
+            raise WordEditError(
+                "INVALID_OPERATION",
+                "row_values exceeds the table column count",
+            )
+        row.cells[column].text = value
 
 
 def _apply_margins(
@@ -325,8 +431,14 @@ def edit_word_document(
                 )
             elif operation.operation == "format_paragraph":
                 _apply_paragraph_format(document, operation)
+            elif operation.operation == "insert_paragraph":
+                _insert_paragraph(document, operation)
+            elif operation.operation == "delete_paragraph":
+                _delete_paragraph(document, operation)
             elif operation.operation == "replace_cell":
                 _apply_cell_replacement(document, operation)
+            elif operation.operation in {"insert_table_row", "delete_table_row"}:
+                _table_row_operation(document, operation)
             elif operation.operation == "set_margins":
                 _apply_margins(document, operation)
 

@@ -52,4 +52,14 @@ def test_nested_tool_plan_schemas_do_not_expose_filesystem_paths() -> None:
     ppt_schema = json.dumps(
         DOCUMENT_TOOL_SPECS["ppt.edit"].request_schema,
     )
-    assert "image_artifact_id" in ppt_schema
+    assert "image_artifact_id" not in ppt_schema
+
+
+def test_office_tool_descriptions_match_supported_capabilities() -> None:
+    assert "OCR" in DOCUMENT_TOOL_SPECS["pdf.read"].description
+    assert "insertion" in DOCUMENT_TOOL_SPECS["word.edit"].description
+    assert "color" in DOCUMENT_TOOL_SPECS["word.format"].description
+    assert "formula" in DOCUMENT_TOOL_SPECS["excel.transform"].description
+    assert "table cells" in DOCUMENT_TOOL_SPECS["ppt.edit"].description
+    assert "duplicate" in DOCUMENT_TOOL_SPECS["ppt.layout"].description
+    assert "picture" not in DOCUMENT_TOOL_SPECS["ppt.edit"].description

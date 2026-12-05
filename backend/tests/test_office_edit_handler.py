@@ -235,7 +235,9 @@ async def test_powerpoint_edit_plan_is_generated_and_applied(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
-async def test_powerpoint_add_picture_is_rejected(tmp_path: Path) -> None:
+async def test_powerpoint_add_picture_is_rejected_by_the_plan_schema(
+    tmp_path: Path,
+) -> None:
     source = tmp_path / "source.pptx"
     Presentation().save(source)
     gateway = FakeModelGateway(
@@ -255,7 +257,7 @@ async def test_powerpoint_add_picture_is_rejected(tmp_path: Path) -> None:
     result = await OfficeEditHandler().execute(make_edit_context(source, "pptx", gateway))
 
     assert result.status == "failed"
-    assert result.error_code == "EDIT_OPERATION_UNSUPPORTED"
+    assert result.error_code == "MODEL_OUTPUT_INVALID"
     assert result.output_path is None
 
 
@@ -350,7 +352,7 @@ async def test_model_failure_does_not_expose_absolute_path(
 
 
 @pytest.mark.asyncio
-async def test_powerpoint_non_picture_operation_with_image_path_is_rejected(
+async def test_powerpoint_plan_rejects_any_image_path_field(
     tmp_path: Path,
 ) -> None:
     source = tmp_path / "source.pptx"
@@ -374,5 +376,5 @@ async def test_powerpoint_non_picture_operation_with_image_path_is_rejected(
     result = await OfficeEditHandler().execute(make_edit_context(source, "pptx", gateway))
 
     assert result.status == "failed"
-    assert result.error_code == "EDIT_OPERATION_UNSUPPORTED"
+    assert result.error_code == "MODEL_OUTPUT_INVALID"
     assert result.output_path is None

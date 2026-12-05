@@ -3,6 +3,7 @@ import io
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import openpyxl
@@ -276,7 +277,7 @@ async def test_composite_executor_runs_office_edit_and_publishes(
     assert validation is not None
     assert artifact.state == "published"
     assert job.result_artifact_id == artifact.id
-    expected_plan = {
+    expected_plan: dict[str, Any] = {
         "operations": [
             {
                 "operation": "replace_paragraph",
@@ -284,6 +285,7 @@ async def test_composite_executor_runs_office_edit_and_publishes(
                 "text": "Updated content",
                 "style_name": None,
                 "font_name": None,
+                "font_color": None,
                 "font_size_pt": None,
                 "bold": None,
                 "italic": None,
@@ -292,8 +294,13 @@ async def test_composite_executor_runs_office_edit_and_publishes(
                 "line_spacing": None,
                 "space_before_pt": None,
                 "space_after_pt": None,
+                "first_line_indent_pt": None,
+                "left_indent_pt": None,
+                "right_indent_pt": None,
+                "page_break_before": None,
                 "section_index": None,
                 "margins_pt": {},
+                "row_values": [],
             },
         ],
         "refresh_fields": False,

@@ -51,7 +51,6 @@ def _sanitize_tool_schema(value: Any) -> Any:
     """Remove filesystem coordinates from model-visible registry schemas."""
     if isinstance(value, dict):
         sanitized: dict[str, Any] = {}
-        original_properties = value.get("properties")
         for key, child in value.items():
             if key.endswith("_path") or key in {
                 "source_path",
@@ -73,14 +72,6 @@ def _sanitize_tool_schema(value: Any) -> Any:
                     for name, property_schema in child.items()
                     if not name.endswith("_path")
                 }
-                if isinstance(original_properties, dict) and "image_path" in original_properties:
-                    properties["image_artifact_id"] = {
-                        "type": "string",
-                        "description": (
-                            "Artifact ID resolved by the server-side task workspace; "
-                            "never a filesystem path."
-                        ),
-                    }
                 sanitized[key] = properties
             else:
                 sanitized[key] = _sanitize_tool_schema(child)
@@ -97,7 +88,10 @@ _PPT_PLAN_SCHEMA = PowerPointEditPlan.model_json_schema()
 DOCUMENT_TOOL_SPECS: dict[str, DocumentToolSpec] = {
     "pdf.read": _spec(
         "pdf.read",
-        "Extract page-aware electronic PDF text and coordinates without modifying the source.",
+        (
+            "Extract page-aware PDF text and coordinates, using vision OCR for "
+            "pages without a text layer, without modifying the source."
+        ),
         ReadToolRequest.model_json_schema(),
     ),
     "word.read": _spec(
@@ -107,12 +101,18 @@ DOCUMENT_TOOL_SPECS: dict[str, DocumentToolSpec] = {
     ),
     "word.edit": _spec(
         "word.edit",
-        "Apply controlled DOCX text, table, header, and footer replacements to a new file.",
+        (
+            "Edit DOCX text, tables, headers, and footers, including controlled "
+            "paragraph and table-row insertion or deletion."
+        ),
         EditToolRequest.model_json_schema() | {"x-plan-schema": _WORD_PLAN_SCHEMA},
     ),
     "word.format": _spec(
         "word.format",
-        "Apply controlled DOCX paragraph, run font, alignment, spacing, and margin formatting.",
+        (
+            "Format DOCX run color/fonts, paragraph alignment, indentation, "
+            "spacing, page breaks, and section margins."
+        ),
         EditToolRequest.model_json_schema() | {"x-plan-schema": _WORD_PLAN_SCHEMA},
     ),
     "excel.read": _spec(
@@ -122,7 +122,10 @@ DOCUMENT_TOOL_SPECS: dict[str, DocumentToolSpec] = {
     ),
     "excel.transform": _spec(
         "excel.transform",
-        "Clean, deduplicate, filter, sort, summarize, chart, and verify a new XLSX workbook.",
+        (
+            "Clean, convert column types, deduplicate, filter, sort, summarize, "
+            "fill formulas, add basic charts, and verify a new XLSX workbook."
+        ),
         ExcelTransformToolRequest.model_json_schema()
         | {"x-plan-schema": _EXCEL_PLAN_SCHEMA},
     ),
@@ -133,12 +136,18 @@ DOCUMENT_TOOL_SPECS: dict[str, DocumentToolSpec] = {
     ),
     "ppt.edit": _spec(
         "ppt.edit",
-        "Edit PPTX text, pictures, notes, and shapes in a new presentation.",
+        (
+            "Edit PPTX text, table cells, notes, and shape positions in a new "
+            "presentation."
+        ),
         EditToolRequest.model_json_schema() | {"x-plan-schema": _PPT_PLAN_SCHEMA},
     ),
     "ppt.layout": _spec(
         "ppt.layout",
-        "Add, delete, reorder, align, and theme PPTX slides in a new presentation.",
+        (
+            "Add, duplicate, delete, reorder, align, distribute, and theme PPTX "
+            "slides in a new presentation."
+        ),
         EditToolRequest.model_json_schema() | {"x-plan-schema": _PPT_PLAN_SCHEMA},
     ),
 }

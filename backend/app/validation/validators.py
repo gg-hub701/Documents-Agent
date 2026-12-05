@@ -1,19 +1,25 @@
+# pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownArgumentType=false
 from __future__ import annotations
 
+import asyncio
 import re
+import tempfile
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pymupdf
 from docx import Document
 from openpyxl import load_workbook
 from PIL import Image, ImageOps
 from pptx import Presentation
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.schemas.uploads import SupportedFormat
 from app.documents.tables.csv_adapter import CsvDialectUncertainError, parse_csv_document
 from app.documents.text.decoder import TextDecodingError, decode_text
+from app.infrastructure.model_gateway import ModelGateway
 from app.infrastructure.paths import PathForbiddenError, ensure_within
 from app.validation.models import (
     ValidationAssertion,
@@ -26,6 +32,22 @@ from app.validation.models import (
 
 _DANGEROUS_FORMULA_PREFIXES = ("=", "+", "-", "@")
 _MARKDOWN_HEADING = re.compile(r"(?m)^#{1,6}\s+\S")
+_MAX_VISUAL_SAMPLE_PAGES = 20
+
+
+class OfficeVisualIssue(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    page_number: int = Field(ge=1)
+    severity: Literal["warning", "error"]
+    code: str = Field(min_length=1, max_length=100)
+    description: str = Field(min_length=1, max_length=1000)
+
+
+class OfficeVisualReview(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    issues: list[OfficeVisualIssue]
 
 
 class FileReopenValidator:
@@ -282,11 +304,28 @@ class DocxValidator:
             }
         if missing:
             mismatches["missing_text"] = missing
+        formatting_mismatches = _docx_formatting_mismatches(
+            document,
+            expected.get("formatting"),
+        )
+        if formatting_mismatches:
+            mismatches["formatting"] = formatting_mismatches
+        margin_mismatches = _docx_margin_mismatches(
+            document,
+            expected.get("margins"),
+        )
+        if margin_mismatches:
+            mismatches["margins"] = margin_mismatches
         status: ValidationStatus = "failed" if mismatches else "passed"
+        code = (
+            "DOCX_FORMAT_MISMATCH"
+            if set(mismatches) == {"formatting"}
+            else "DOCX_STRUCTURE"
+        )
         return (
             _check(
                 validator=self.name,
-                code="DOCX_STRUCTURE",
+                code=code,
                 status=status,
                 summary=(
                     "DOCX structure and required content were verified"
@@ -386,10 +425,27 @@ class PptxValidator:
                 "expected": minimum_shapes,
                 "observed": shape_count,
             }
+        formatting_mismatches = _pptx_formatting_mismatches(
+            presentation,
+            context.expected.get("formatting"),
+        )
+        if formatting_mismatches:
+            mismatches["formatting"] = formatting_mismatches
+        theme_mismatches = _pptx_theme_color_mismatches(
+            _path(context),
+            context.expected.get("theme_colors"),
+        )
+        if theme_mismatches:
+            mismatches["theme_colors"] = theme_mismatches
+        code = (
+            "PPTX_FORMAT_MISMATCH"
+            if set(mismatches) == {"formatting"}
+            else "PPTX_STRUCTURE"
+        )
         return (
             _check(
                 validator=self.name,
-                code="PPTX_STRUCTURE",
+                code=code,
                 status="failed" if mismatches else "passed",
                 summary=(
                     "PPTX slide and shape counts were verified"
@@ -402,6 +458,100 @@ class PptxValidator:
                     None
                     if not mismatches
                     else "Regenerate the presentation from the validated slide structure."
+                ),
+            ),
+        )
+
+
+class OfficeVisualValidator:
+    name = "office_visual"
+
+    def __init__(
+        self,
+        office_gate: Any | None,
+        gateway: ModelGateway,
+    ) -> None:
+        self._office_gate = office_gate
+        self._gateway = gateway
+
+    def supports(self, file_format: SupportedFormat) -> bool:
+        return file_format in {SupportedFormat.DOCX, SupportedFormat.PPTX}
+
+    def validate(self, context: ValidationContext) -> tuple[ValidationCheck, ...]:
+        if self._office_gate is None:
+            return (_visual_unavailable("Office rendering gate is unavailable"),)
+        with tempfile.NamedTemporaryFile(
+            prefix=".office-visual-",
+            suffix=".pdf",
+            dir=context.path.parent,
+            delete=False,
+        ) as handle:
+            rendered = Path(handle.name)
+        rendered.unlink(missing_ok=True)
+        try:
+            if context.file_format is SupportedFormat.DOCX:
+                rendered = self._office_gate.render_word_to_pdf(
+                    context.path,
+                    rendered,
+                    context.workspace_root or context.path.parent,
+                )
+            else:
+                rendered = self._office_gate.render_powerpoint_to_pdf(
+                    context.path,
+                    rendered,
+                    context.workspace_root or context.path.parent,
+                )
+            page_numbers, images = _sample_rendered_pages(rendered)
+            review = _run_awaitable(
+                self._gateway.vision(
+                    images,
+                    (
+                        "Inspect these rendered Office pages for visible text overflow, "
+                        "clipped text, overlapping objects, and objects outside the page. "
+                        f"The images are sampled pages {page_numbers}. Report only concrete "
+                        "visible issues with the original page number."
+                    ),
+                    OfficeVisualReview,
+                ),
+            )
+        except Exception as exc:
+            return (
+                _visual_unavailable(
+                    f"Office visual validation could not run: {type(exc).__name__}",
+                ),
+            )
+        finally:
+            rendered.unlink(missing_ok=True)
+        if not review.issues:
+            return (
+                _check(
+                    validator=self.name,
+                    code="OFFICE_VISUAL_CLEAN",
+                    status="passed",
+                    summary="rendered Office pages contain no detected visual issues",
+                    evidence={"sampled_pages": page_numbers},
+                    locator="office:visual",
+                ),
+            )
+        issues = [issue.model_dump(mode="json") for issue in review.issues]
+        has_error = any(issue.severity == "error" for issue in review.issues)
+        return (
+            _check(
+                validator=self.name,
+                code="OFFICE_VISUAL_ISSUES",
+                status="failed" if has_error else "warning",
+                summary=(
+                    "rendered Office pages contain blocking visual issues"
+                    if has_error
+                    else "rendered Office pages contain visual warnings"
+                ),
+                evidence={
+                    "sampled_pages": page_numbers,
+                    "issues": issues,
+                },
+                locator="office:visual",
+                suggested_action=(
+                    "Adjust the affected shapes or paragraphs and regenerate the artifact."
                 ),
             ),
         )
@@ -518,6 +668,55 @@ def register_default_validators() -> tuple[Validator, ...]:
     )
 
 
+def _sample_rendered_pages(path: Path) -> tuple[list[int], list[bytes]]:
+    page_numbers: list[int] = []
+    images: list[bytes] = []
+    with pymupdf.open(path) as document:
+        count = len(document)
+        if count < 1:
+            raise ValueError("rendered Office output has no pages")
+        if count <= _MAX_VISUAL_SAMPLE_PAGES:
+            page_numbers = list(range(1, count + 1))
+        else:
+            page_numbers = sorted(
+                {
+                    1 + round(index * (count - 1) / (_MAX_VISUAL_SAMPLE_PAGES - 1))
+                    for index in range(_MAX_VISUAL_SAMPLE_PAGES)
+                },
+            )
+        for page_number in page_numbers:
+            page = document.load_page(page_number - 1)
+            pixmap = page.get_pixmap(
+                matrix=pymupdf.Matrix(1.5, 1.5),
+                alpha=False,
+            )
+            images.append(pixmap.tobytes("png"))
+    return page_numbers, images
+
+
+def _run_awaitable(value: Any) -> Any:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(value)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        return executor.submit(asyncio.run, value).result()
+
+
+def _visual_unavailable(summary: str) -> ValidationCheck:
+    return _check(
+        validator="office_visual",
+        code="OFFICE_VISUAL_VALIDATION_UNAVAILABLE",
+        status="warning",
+        summary=summary,
+        evidence={},
+        locator="office:visual",
+        suggested_action=(
+            "Run the task on a host with Microsoft Office and the vision model configured."
+        ),
+    )
+
+
 def _check(
     *,
     validator: str,
@@ -608,6 +807,367 @@ def _docx_text(document: Any) -> str:
         for row in table.rows:
             values.extend(cell.text for cell in row.cells)
     return "\n".join(values)
+
+
+def _docx_formatting_mismatches(
+    document: Any,
+    raw_expected: object,
+) -> list[dict[str, object]]:
+    if not isinstance(raw_expected, list):
+        return []
+    mismatches: list[dict[str, object]] = []
+    for raw_item in cast("list[object]", raw_expected):
+        if not isinstance(raw_item, dict):
+            continue
+        item = cast("dict[str, object]", raw_item)
+        locator = item.get("locator")
+        if not isinstance(locator, dict):
+            continue
+        paragraph = _docx_paragraph(
+            document,
+            cast("dict[str, object]", locator),
+        )
+        if paragraph is None:
+            mismatches.append(
+                {
+                    "locator": locator,
+                    "field": "paragraph",
+                    "expected": "existing",
+                    "observed": "missing",
+                },
+            )
+            continue
+        paragraph_format = paragraph.paragraph_format
+        paragraph_values = {
+            "style_name": (
+                paragraph.style.name if paragraph.style is not None else None
+            ),
+            "alignment": (
+                paragraph.alignment.name if paragraph.alignment is not None else None
+            ),
+            "line_spacing": paragraph_format.line_spacing,
+            "space_before_pt": _pt_value(paragraph_format.space_before),
+            "space_after_pt": _pt_value(paragraph_format.space_after),
+            "first_line_indent_pt": _pt_value(paragraph_format.first_line_indent),
+            "left_indent_pt": _pt_value(paragraph_format.left_indent),
+            "right_indent_pt": _pt_value(paragraph_format.right_indent),
+            "page_break_before": paragraph_format.page_break_before,
+        }
+        for name, expected_value in item.items():
+            if name == "locator":
+                continue
+            if name == "font_color" and isinstance(expected_value, str):
+                expected_value = expected_value.upper()
+            if name in paragraph_values:
+                observed = paragraph_values[name]
+            else:
+                observed_values = [
+                    _word_run_value(run, name, expected_value)
+                    for run in paragraph.runs
+                ]
+                if not observed_values:
+                    observed = None
+                elif all(value == expected_value for value in observed_values):
+                    continue
+                else:
+                    observed = observed_values
+            if observed != expected_value:
+                mismatches.append(
+                    {
+                        "locator": locator,
+                        "field": name,
+                        "expected": expected_value,
+                        "observed": observed,
+                    },
+                )
+    return mismatches
+
+
+def _docx_paragraph(
+    document: Any,
+    locator: dict[str, object],
+) -> Any | None:
+    part = str(locator.get("part", "body"))
+    paragraph_index = locator.get("paragraph_index")
+    if not isinstance(paragraph_index, int):
+        return None
+    if part == "body":
+        paragraphs = document.paragraphs
+    else:
+        section_index = locator.get("section_index")
+        if not isinstance(section_index, int):
+            return None
+        try:
+            section = document.sections[section_index]
+        except IndexError:
+            return None
+        if part == "header":
+            paragraphs = section.header.paragraphs
+        elif part == "footer":
+            paragraphs = section.footer.paragraphs
+        else:
+            return None
+    try:
+        return paragraphs[paragraph_index]
+    except IndexError:
+        return None
+
+
+def _docx_margin_mismatches(
+    document: Any,
+    raw_expected: object,
+) -> list[dict[str, object]]:
+    if not isinstance(raw_expected, list):
+        return []
+    mismatches: list[dict[str, object]] = []
+    attributes = {
+        "top": "top_margin",
+        "right": "right_margin",
+        "bottom": "bottom_margin",
+        "left": "left_margin",
+    }
+    for raw_item in cast("list[object]", raw_expected):
+        if not isinstance(raw_item, dict):
+            continue
+        item = cast("dict[str, object]", raw_item)
+        section_index = item.get("section_index")
+        margins = item.get("margins_pt")
+        if not isinstance(section_index, int) or not isinstance(margins, dict):
+            continue
+        try:
+            section = document.sections[section_index]
+        except IndexError:
+            mismatches.append(
+                {
+                    "section_index": section_index,
+                    "field": "section",
+                    "expected": "existing",
+                    "observed": "missing",
+                },
+            )
+            continue
+        for name, expected_value in cast("dict[object, object]", margins).items():
+            attribute = attributes.get(str(name))
+            if attribute is None:
+                continue
+            observed = _pt_value(getattr(section, attribute))
+            if observed != expected_value:
+                mismatches.append(
+                    {
+                        "section_index": section_index,
+                        "field": str(name),
+                        "expected": expected_value,
+                        "observed": observed,
+                    },
+                )
+    return mismatches
+
+
+def _word_run_value(run: Any, name: str, expected_value: object) -> object:
+    if name == "font_name":
+        return run.font.name
+    if name == "font_size_pt":
+        return _pt_value(run.font.size)
+    if name == "font_color":
+        color = run.font.color
+        return str(color.rgb) if color is not None and color.rgb is not None else None
+    if name == "bold":
+        return run.bold
+    if name == "italic":
+        return run.italic
+    if name == "underline":
+        return run.underline
+    del expected_value
+    return None
+
+
+def _pptx_formatting_mismatches(
+    presentation: Any,
+    raw_expected: object,
+) -> list[dict[str, object]]:
+    if not isinstance(raw_expected, list):
+        return []
+    mismatches: list[dict[str, object]] = []
+    for raw_item in cast("list[object]", raw_expected):
+        if not isinstance(raw_item, dict):
+            continue
+        item = cast("dict[str, object]", raw_item)
+        slide_index = item.get("slide_index")
+        shape_id = item.get("shape_id")
+        if not isinstance(slide_index, int) or not isinstance(shape_id, int):
+            continue
+        try:
+            slide = presentation.slides[slide_index]
+        except IndexError:
+            mismatches.append(
+                {
+                    "slide_index": slide_index,
+                    "shape_id": shape_id,
+                    "field": "slide",
+                    "expected": "existing",
+                    "observed": "missing",
+                },
+            )
+            continue
+        shape = _find_ppt_shape(slide.shapes, shape_id)
+        if shape is None:
+            mismatches.append(
+                {
+                    "slide_index": slide_index,
+                    "shape_id": shape_id,
+                    "field": "shape",
+                    "expected": "existing",
+                    "observed": "missing",
+                },
+            )
+            continue
+        text_frames = _ppt_text_frames(shape, item)
+        paragraphs = [
+            paragraph
+            for text_frame in text_frames
+            for paragraph in text_frame.paragraphs
+        ]
+        runs = [
+            run
+            for paragraph in paragraphs
+            for run in paragraph.runs
+        ]
+        for name, expected_value in item.items():
+            if name in {
+                "slide_index",
+                "shape_id",
+                "table_row",
+                "table_column",
+            }:
+                continue
+            if name == "font_color" and isinstance(expected_value, str):
+                expected_value = expected_value.upper()
+            if name in {
+                "alignment",
+                "space_before_pt",
+                "space_after_pt",
+                "line_spacing",
+            }:
+                observed_values = [
+                    _ppt_paragraph_value(paragraph, name)
+                    for paragraph in paragraphs
+                ]
+            else:
+                observed_values = [
+                    _ppt_run_value(run, name)
+                    for run in runs
+                ]
+            if observed_values and all(
+                value == expected_value for value in observed_values
+            ):
+                continue
+            mismatches.append(
+                {
+                    "slide_index": slide_index,
+                    "shape_id": shape_id,
+                    "field": name,
+                    "expected": expected_value,
+                    "observed": observed_values,
+                },
+            )
+    return mismatches
+
+
+def _find_ppt_shape(shapes: Any, shape_id: int) -> Any | None:
+    for shape in shapes:
+        if int(shape.shape_id) == shape_id:
+            return shape
+        nested = getattr(shape, "shapes", None)
+        if nested is not None:
+            found = _find_ppt_shape(nested, shape_id)
+            if found is not None:
+                return found
+    return None
+
+
+def _ppt_text_frames(shape: Any, expected: dict[str, object]) -> list[Any]:
+    if getattr(shape, "has_text_frame", False):
+        return [shape.text_frame]
+    if not getattr(shape, "has_table", False):
+        return []
+    row = expected.get("table_row")
+    column = expected.get("table_column")
+    if isinstance(row, int) and isinstance(column, int):
+        try:
+            return [shape.table.cell(row, column).text_frame]
+        except IndexError:
+            return []
+    return [
+        cell.text_frame
+        for table_row in shape.table.rows
+        for cell in table_row.cells
+    ]
+
+
+def _ppt_run_value(run: Any, name: str) -> object:
+    if name == "font_name":
+        return run.font.name
+    if name == "font_size_pt":
+        return _pt_value(run.font.size)
+    if name == "font_color":
+        color = run.font.color
+        return str(color.rgb) if color is not None and color.rgb is not None else None
+    if name == "bold":
+        return run.font.bold
+    if name == "italic":
+        return run.font.italic
+    return None
+
+
+def _ppt_paragraph_value(paragraph: Any, name: str) -> object:
+    if name == "alignment":
+        return paragraph.alignment.name if paragraph.alignment is not None else None
+    if name == "space_before_pt":
+        return _pt_value(paragraph.space_before)
+    if name == "space_after_pt":
+        return _pt_value(paragraph.space_after)
+    if name == "line_spacing":
+        return paragraph.line_spacing
+    return None
+
+
+def _pptx_theme_color_mismatches(
+    path: Path,
+    raw_expected: object,
+) -> dict[str, dict[str, object]]:
+    if not isinstance(raw_expected, dict):
+        return {}
+    expected = {
+        str(name): str(value).upper()
+        for name, value in cast("dict[object, object]", raw_expected).items()
+    }
+    observed: dict[str, str] = {}
+    with zipfile.ZipFile(path) as archive:
+        theme_names = sorted(
+            name
+            for name in archive.namelist()
+            if name.startswith("ppt/theme/theme") and name.endswith(".xml")
+        )
+        if theme_names:
+            source = archive.read(theme_names[0]).decode("utf-8", errors="ignore")
+            for name in expected:
+                match = re.search(
+                    rf"<a:{re.escape(name)}>.*?<a:srgbClr val=\"([0-9A-Fa-f]{{6}})\"",
+                    source,
+                    flags=re.DOTALL,
+                )
+                if match is not None:
+                    observed[name] = match.group(1).upper()
+    return {
+        name: {"expected": value, "observed": observed.get(name)}
+        for name, value in expected.items()
+        if observed.get(name) != value
+    }
+
+
+def _pt_value(value: object) -> float | None:
+    points = getattr(value, "pt", None)
+    return float(points) if isinstance(points, (int, float)) else None
 
 
 def _document_text(path: Path, file_format: SupportedFormat) -> str:

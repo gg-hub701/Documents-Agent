@@ -16,6 +16,7 @@ from pathlib import Path
 
 from app.api.schemas.uploads import SupportedFormat
 from app.documents.excel.reader import read_excel_snapshot
+from app.documents.pdf.ocr import enrich_pdf_snapshot_with_ocr
 from app.documents.pdf.reader import read_pdf_snapshot
 from app.documents.ppt.reader import read_powerpoint_snapshot
 from app.documents.snapshot import (
@@ -76,6 +77,12 @@ class OfficeReadHandler:
             # OSError and any unexpected reader failure may embed the absolute
             # path, so they never reach the Job record or events verbatim.
             return ToolResult.failed("TOOL_FAILED", _READ_FAILURE_FALLBACK)
+        if source.format is SupportedFormat.PDF:
+            snapshot = await enrich_pdf_snapshot_with_ocr(
+                source.path,
+                snapshot,
+                context.gateway,
+            )
         snapshot = snapshot.model_copy(
             update={
                 "source_kind": "uploaded_file" if source.kind == "upload" else "artifact",
