@@ -19,8 +19,9 @@ export interface JobToolStepView {
 export interface JobDependencyView {
   jobId: string;
   label: string;
-  status: JobStatus;
+  status: JobStatus | null;
   released: boolean;
+  unknown: boolean;
 }
 
 export interface JobDagNode {
@@ -48,6 +49,8 @@ export interface JobDagSummary {
   total: number;
   completed: number;
   active: number;
+  waiting: number;
+  executing: number;
   blocked: number;
   failed: number;
   interrupted: number;
@@ -89,6 +92,7 @@ const ACTIVE_STATUSES = new Set<JobStatus>([
 ]);
 
 const TOOL_LABELS: Record<string, string> = {
+  'document.read': '读取文档',
   'text.read': '读取文本',
   'text.decode': '识别文件编码',
   'csv.profile': '分析表格结构',
@@ -137,7 +141,7 @@ export function buildJobDagModel({
       } else if (job.result_group_id) {
         value = publishedGroups.has(job.result_group_id);
       } else {
-        value = true;
+        value = job.job_type === 'read';
       }
     }
     releasedCache.set(jobId, value);
@@ -170,23 +174,32 @@ export function buildJobDagModel({
   const nodes = jobs
     .map((job): JobDagNode => {
       const jobEvents = eventsByJob.get(job.job_id) ?? [];
-      const dependencies = (job.depends_on ?? [])
-        .filter((id) => jobsById.has(id))
-        .map((id) => {
-          const dependency = jobsById.get(id)!;
+      const dependencies = (job.depends_on ?? []).map((id) => {
+        const dependency = jobsById.get(id);
+        if (!dependency) {
           return {
             jobId: id,
-            label: dependency.goal,
-            status: dependency.status,
-            released: released(id),
+            label: '未知前驱',
+            status: null,
+            released: false,
+            unknown: true,
           };
-        });
+        }
+        return {
+          jobId: id,
+          label: dependency.goal,
+          status: dependency.status,
+          released: released(id),
+          unknown: false,
+        };
+      });
       const dependenciesReady =
         dependencies.every((dependency) => dependency.released);
       const failedDependency = dependencies.find((dependency) =>
+        dependency.status !== null &&
         FAILED_DEPENDENCY_STATUSES.has(dependency.status),
       );
-      const hasDependencies = dependencies.length > 0;
+      const hasDependencies = (job.depends_on ?? []).length > 0;
       const blockedReason =
         job.blocked_reason ??
         (failedDependency
@@ -194,11 +207,15 @@ export function buildJobDagModel({
           : null);
 
       let effectiveStatus = job.status;
-      if (job.status === 'blocked' || failedDependency) {
+      if (
+        job.status === 'blocked' ||
+        job.dependency_state === 'blocked' ||
+        failedDependency
+      ) {
         effectiveStatus = 'blocked';
       } else if (
-        hasDependencies &&
-        !dependenciesReady &&
+        (job.dependency_state === 'waiting' ||
+          (hasDependencies && !dependenciesReady)) &&
         ACTIVE_STATUSES.has(job.status)
       ) {
         effectiveStatus = 'waiting_dependency';
@@ -242,15 +259,20 @@ export function buildJobDagModel({
   const blocked = count('blocked');
   const failed = count('failed');
   const interrupted = count('interrupted');
+  const waiting =
+    count('planned') + count('waiting_dependency');
+  const active = nodes.filter((node) =>
+    ACTIVE_STATUSES.has(node.effectiveStatus),
+  ).length;
 
   return {
     nodes,
     summary: {
       total: nodes.length,
       completed,
-      active: nodes.filter((node) =>
-        ACTIVE_STATUSES.has(node.effectiveStatus),
-      ).length,
+      active,
+      waiting,
+      executing: Math.max(0, active - waiting),
       blocked,
       failed,
       interrupted,

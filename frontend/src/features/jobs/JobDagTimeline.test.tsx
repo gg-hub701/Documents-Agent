@@ -110,6 +110,75 @@ describe('JobDagTimeline', () => {
     ).toBeTruthy();
   });
 
+  it('does not release a delivery job without publication evidence', () => {
+    const predecessor = job({
+      job_id: readJobId,
+      job_type: 'generate_from_scratch',
+      goal: '生成报告',
+      status: 'succeeded',
+      result_artifact_id: null,
+      result_artifact_ids: [],
+      result_group_id: null,
+    });
+    render(
+      <JobDagTimeline
+        jobs={[
+          job({
+            job_id: convertJobId,
+            job_type: 'convert',
+            goal: '转换报告',
+            status: 'converting',
+            depends_on: [readJobId],
+          }),
+          predecessor,
+        ]}
+        events={[]}
+      />,
+    );
+
+    expect(
+      within(screen.getByTestId(`job-${convertJobId}`)).getByLabelText(
+        '步骤状态：等待前驱',
+      ),
+    ).toBeTruthy();
+  });
+
+  it('preserves unknown and blocked dependency state conservatively', () => {
+    const unknownId = '99999999-9999-4999-8999-999999999999';
+    render(
+      <JobDagTimeline
+        jobs={[
+          job({
+            job_id: convertJobId,
+            job_type: 'convert',
+            goal: '等待未知前驱',
+            status: 'converting',
+            dependency_state: 'waiting',
+            depends_on: [unknownId],
+          }),
+          job({
+            job_id: readJobId,
+            goal: '依赖校验失败',
+            status: 'planned',
+            dependency_state: 'blocked',
+          }),
+        ]}
+        events={[]}
+      />,
+    );
+
+    const waiting = screen.getByTestId(`job-${convertJobId}`);
+    expect(
+      within(waiting).getByLabelText('步骤状态：等待前驱'),
+    ).toBeTruthy();
+    expect(within(waiting).getByText('未知前驱')).toBeTruthy();
+    expect(
+      within(screen.getByTestId(`job-${readJobId}`)).getByLabelText(
+        '步骤状态：被阻塞',
+      ),
+    ).toBeTruthy();
+  });
+
   it('shows repair rounds, warning time and tool steps from SSE events', () => {
     const events: ExecutionEvent[] = [
       {
@@ -128,14 +197,14 @@ describe('JobDagTimeline', () => {
         ...baseEvent(3, '2026-11-29T08:00:03Z'),
         job_id: convertJobId,
         type: 'tool.started',
-        data: { tool_name: 'text.read' },
+        data: { tool_name: 'document.read' },
       },
       {
         ...baseEvent(4, '2026-11-29T08:00:04Z'),
         job_id: convertJobId,
         type: 'tool.finished',
         data: {
-          tool_name: 'text.read',
+          tool_name: 'document.read',
           status: 'succeeded',
           duration_ms: 120,
         },
@@ -186,7 +255,7 @@ describe('JobDagTimeline', () => {
     expect(within(node).getByText(/等待前驱自/)).toBeTruthy();
     expect(within(node).getByText('字体回退')).toBeTruthy();
     expect(within(node).getByText(/警告于/)).toBeTruthy();
-    expect(within(node).getByText('读取文本')).toBeTruthy();
+    expect(within(node).getByText('读取文档')).toBeTruthy();
     expect(within(node).getByText(/120 ms/)).toBeTruthy();
   });
 
@@ -235,5 +304,43 @@ describe('JobDagTimeline', () => {
     expect(
       within(blockedNode).getByText(/阻塞于/),
     ).toBeTruthy();
+  });
+
+  it('distinguishes waiting work and mixed interrupted/failed outcomes', () => {
+    const { rerender } = render(
+      <JobDagTimeline
+        jobs={[
+          job({
+            job_id: readJobId,
+            goal: '等待前驱的任务',
+            status: 'waiting_dependency',
+            dependency_state: 'waiting',
+          }),
+        ]}
+        events={[]}
+      />,
+    );
+    expect(screen.getByText('1 个步骤等待执行')).toBeTruthy();
+    expect(screen.queryByText('1 个步骤处理中')).toBeNull();
+
+    rerender(
+      <JobDagTimeline
+        jobs={[
+          job({
+            job_id: readJobId,
+            goal: '中断任务',
+            status: 'interrupted',
+          }),
+          job({
+            job_id: convertJobId,
+            goal: '失败任务',
+            status: 'failed',
+          }),
+        ]}
+        events={[]}
+      />,
+    );
+    expect(screen.getByText(/1 个步骤中断/)).toBeTruthy();
+    expect(screen.getByText(/1 个步骤失败/)).toBeTruthy();
   });
 });

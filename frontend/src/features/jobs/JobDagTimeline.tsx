@@ -260,9 +260,17 @@ function summaryLabel(
       summary.interrupted > 0 ? ` · ${summary.interrupted} 个中断` : '',
     ].join('');
   }
-  if (summary.active > 0) return `${summary.active} 个步骤处理中`;
-  if (summary.blocked > 0) return `${summary.blocked} 个步骤被阻塞`;
-  if (summary.failed > 0) return `${summary.failed} 个步骤失败`;
+  const parts = [
+    summary.executing > 0 ? `${summary.executing} 个步骤处理中` : null,
+    summary.waiting > 0 ? `${summary.waiting} 个步骤等待执行` : null,
+    summary.blocked > 0 ? `${summary.blocked} 个步骤被阻塞` : null,
+    summary.failed > 0 ? `${summary.failed} 个步骤失败` : null,
+    summary.interrupted > 0
+      ? `${summary.interrupted} 个步骤中断`
+      : null,
+    summary.warning > 0 ? `${summary.warning} 个步骤有警告` : null,
+  ].filter((part): part is string => part !== null);
+  if (parts.length > 0) return parts.join(' · ');
   return '所有步骤已结束';
 }
 

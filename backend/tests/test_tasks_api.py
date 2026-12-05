@@ -7,9 +7,13 @@ from alembic import command
 from alembic.config import Config
 from app.api.main import create_app
 from app.api.schemas.common import OfficeHealth
+from app.infrastructure.db.models.artifact import Artifact
+from app.infrastructure.db.models.job import Job, JobDependency, JobInput
 from app.infrastructure.db.models.task import Message, Task, TaskTurn
+from app.infrastructure.db.models.upload import UploadedFile
 from app.settings import AppSettings
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 
 def task_test_app(tmp_path: Path):
@@ -109,6 +113,134 @@ def test_task_detail_exposes_user_and_assistant_messages(
         ("assistant", "读取结果：季度目标已达成。[notes.txt line:1-1]"),
     ]
     assert all(message["turn_id"] == task["current_turn_id"] for message in messages)
+
+
+def test_task_detail_exposes_persisted_job_dag(tmp_path: Path) -> None:
+    app = task_test_app(tmp_path)
+    with TestClient(app) as client:
+        upload = client.post(
+            "/api/v1/uploads",
+            files={"file": ("notes.txt", b"hello", "text/plain")},
+        ).json()
+        task = client.post(
+            "/api/v1/tasks",
+            json={
+                "upload_ids": [upload["upload_id"]],
+                "instruction": "读取 notes.txt 并转换为 PDF",
+            },
+        ).json()
+
+        now = datetime.now(UTC)
+        with app.state.session_factory() as session:
+            uploaded = session.scalars(
+                select(UploadedFile).where(
+                    UploadedFile.task_id == task["task_id"],
+                ),
+            ).one()
+            first = Job(
+                task_id=task["task_id"],
+                turn_id=task["current_turn_id"],
+                plan_index=0,
+                job_type="generate_from_scratch",
+                goal="生成报告 DOCX",
+                status="succeeded",
+                dependency_state="ready",
+                target_format="docx",
+                warning_codes_json=["FONT_FALLBACK"],
+                started_at=now,
+                finished_at=now,
+                created_at=now,
+            )
+            session.add(first)
+            session.flush()
+            artifact = Artifact(
+                task_id=task["task_id"],
+                turn_id=task["current_turn_id"],
+                job_id=first.id,
+                kind="result",
+                format="docx",
+                relative_path=f"tasks/{task['task_id']}/results/report.docx",
+                sha256="a" * 64,
+                size_bytes=128,
+                state="published",
+                published_at=now,
+                created_at=now,
+            )
+            session.add(artifact)
+            session.flush()
+            first.result_artifact_id = artifact.id
+            preview = Artifact(
+                task_id=task["task_id"],
+                turn_id=task["current_turn_id"],
+                job_id=first.id,
+                kind="preview",
+                format="png",
+                relative_path=f"tasks/{task['task_id']}/previews/report.png",
+                sha256="b" * 64,
+                size_bytes=64,
+                state="published",
+                published_at=now,
+                created_at=now,
+            )
+            session.add(preview)
+            second = Job(
+                task_id=task["task_id"],
+                turn_id=task["current_turn_id"],
+                plan_index=1,
+                job_type="convert",
+                goal="转换为 PDF",
+                status="blocked",
+                dependency_state="blocked",
+                target_format="pdf",
+                error_json={
+                    "code": "JOB_INPUT_UNAVAILABLE",
+                    "message": "前驱产物哈希校验失败",
+                },
+                created_at=now,
+            )
+            session.add(second)
+            session.flush()
+            session.add_all(
+                [
+                    JobDependency(
+                        job_id=second.id,
+                        depends_on_job_id=first.id,
+                        created_at=now,
+                    ),
+                    JobInput(
+                        job_id=first.id,
+                        input_kind="upload",
+                        input_id=uploaded.id,
+                        role="source_file",
+                        ordinal=0,
+                        frozen_sha256=uploaded.sha256,
+                    ),
+                ],
+            )
+            session.commit()
+
+        response = client.get(f"/api/v1/tasks/{task['task_id']}")
+
+    assert response.status_code == 200
+    jobs = response.json()["jobs"]
+    assert [job["goal"] for job in jobs] == [
+        "生成报告 DOCX",
+        "转换为 PDF",
+    ]
+    assert jobs[0]["input_refs"] == [
+        {
+            "kind": "upload",
+            "id": uploaded.id,
+            "role": "source_file",
+            "ordinal": 0,
+        },
+    ]
+    assert jobs[0]["result_artifact_id"] == artifact.id
+    assert jobs[0]["result_artifact_ids"] == [artifact.id]
+    assert jobs[0]["warnings"] == ["FONT_FALLBACK"]
+    assert jobs[1]["depends_on"] == [first.id]
+    assert jobs[1]["dependency_state"] == "blocked"
+    assert jobs[1]["blocked_reason"] == "前驱产物哈希校验失败"
 
 
 def test_task_creation_consumes_upload_and_moves_file(tmp_path: Path) -> None:
