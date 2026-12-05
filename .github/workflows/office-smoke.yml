@@ -1,0 +1,30 @@
+name: Office smoke
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 18 * * 5"
+
+permissions:
+  contents: read
+
+jobs:
+  office-smoke:
+    # Real COM rendering requires a Windows host with Microsoft Office.
+    # This job is deliberately separate from Linux CI and runs on a schedule
+    # or on demand; a failure here is a real Office integration regression.
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          enable-cache: true
+      - name: Install Python dependencies
+        run: uv sync --locked
+      - name: Detect Office availability
+        shell: pwsh
+        run: uv run python -c "from app.infrastructure.office.status import detect_office_status; s=detect_office_status(); print(s.status); print(s.detail)"
+        working-directory: backend
+      - name: Run Office COM smoke
+        run: uv run python scripts/smoke/office_smoke.py

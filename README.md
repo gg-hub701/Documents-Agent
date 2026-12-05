@@ -223,6 +223,26 @@ uv run pytest backend/tests/integration/test_contract_drift.py
 uv run pytest backend/tests/integration -q
 ```
 
+### 文档工具集成矩阵与 Office smoke
+
+`backend/tests/integration/test_document_tool_matrix.py` 对 9 个 P0 文档工具（`pdf.read`、`word.read`、`word.edit`、`word.format`、`excel.read`、`excel.transform`、`ppt.read`、`ppt.edit`、`ppt.layout`）逐一断言三类契约：
+
+- 在 `data/fixture/samples/` 的固定夹具上成功读取或生成新文件；
+- 无效输入返回稳定、路径无关的 `DocumentToolError` 错误码；
+- 源文件或输出路径越出任务工作区时返回 `PATH_FORBIDDEN`。
+
+```powershell
+uv run pytest backend/tests/integration/test_document_tool_matrix.py -q
+```
+
+真实 Office COM smoke 需要 Windows 与已安装的 Microsoft Office，不进入默认 Linux CI。本机按需运行：
+
+```powershell
+uv run python scripts/smoke/office_smoke.py
+```
+
+该脚本驱动 Word 渲染 DOCX 为 PDF 并更新域/目录；非 Windows 主机按文档化跳过。`.github/workflows/office-smoke.yml` 在 Windows runner 上定时或手动触发同一脚本，作为独立门禁。
+
 ## 开发规范
 
 ### 分层与边界
