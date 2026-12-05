@@ -233,3 +233,48 @@ def test_task_creation_persists_and_announces_template_inspection(
         "inspection_id": inspection.id,
         "status": inspection.status,
     }
+
+
+def test_task_creation_ignores_office_files_without_template_markers(
+    tmp_path: Path,
+) -> None:
+    app = template_test_app(tmp_path)
+    fixture = (
+        Path(__file__).resolve().parents[2]
+        / "data"
+        / "fixture"
+        / "samples"
+        / "xlsx-minimal-v02.xlsx"
+    )
+
+    with TestClient(app) as client:
+        upload = client.post(
+            "/api/v1/uploads",
+            files={
+                "file": (
+                    fixture.name,
+                    fixture.read_bytes(),
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                )
+            },
+        ).json()
+        response = client.post(
+            "/api/v1/tasks",
+            json={
+                "upload_ids": [upload["upload_id"]],
+                "instruction": "读取表格内容",
+            },
+        )
+
+        with app.state.session_factory() as session:
+            inspections = session.scalars(
+                select(TemplateInspection)
+                .join(
+                    UploadedFile,
+                    UploadedFile.id == TemplateInspection.uploaded_file_id,
+                )
+                .where(UploadedFile.task_id == response.json()["task_id"])
+            ).all()
+
+    assert response.status_code == 202
+    assert inspections == []

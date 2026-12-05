@@ -121,23 +121,40 @@ def create_template_inspections(
     inspections: list[TemplateInspection] = []
     for uploaded in template_files:
         template_path = workspace_root / uploaded.stored_name
-        manifest = inspect_template(
-            template_path,
-            workspace_root,
-            template_format=SupportedFormat(uploaded.format),
-        )
-        diagnostics = diagnose_template(manifest)
-        status = _diagnosis_status(diagnostics)
+        try:
+            manifest = inspect_template(
+                template_path,
+                workspace_root,
+                template_format=SupportedFormat(uploaded.format),
+            )
+            if not _has_template_content(manifest):
+                continue
+            diagnostics = diagnose_template(manifest)
+            status = _diagnosis_status(diagnostics)
+            required_fields = sorted(required_field_names(manifest))
+            diagnostic_payload = [asdict(diagnostic) for diagnostic in diagnostics]
+        except Exception:
+            status = "failed"
+            required_fields = []
+            diagnostic_payload = [
+                {
+                    "code": "TEMPLATE_INSPECTION_FAILED",
+                    "severity": "error",
+                    "message": "Template could not be inspected safely.",
+                    "locator": {"part": "template"},
+                    "suggestion": "Replace the file with a valid Office template.",
+                    "blocks_generation": True,
+                }
+            ]
         inspection = TemplateInspection(
             uploaded_file_id=uploaded.id,
             format=uploaded.format,
             engine_version=1,
             status=status,
             manifest_json={
-                "required_fields": sorted(required_field_names(manifest)),
-                "schema_version": manifest.schema_version,
+                "required_fields": required_fields,
             },
-            diagnostics_json=[asdict(diagnostic) for diagnostic in diagnostics],
+            diagnostics_json=diagnostic_payload,
             mapping_json={
                 "mappings": [],
                 "data_sources": data_sources,
@@ -182,6 +199,17 @@ def _diagnosis_status(
     if any(item.severity == "warning" for item in diagnostics):
         return "warning"
     return "succeeded"
+
+
+def _has_template_content(manifest: Any) -> bool:
+    return bool(
+        manifest.markers
+        or manifest.syntax_issues
+        or any(
+            relationship.target_mode == "External"
+            for relationship in manifest.relationships
+        )
+    )
 
 
 def _diagnosis_severity(status: str) -> str:

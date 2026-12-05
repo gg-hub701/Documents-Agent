@@ -259,34 +259,35 @@ def _scan_docx_paragraph(
 
 
 def _scan_xlsx(path: Path) -> tuple[list[TemplateMarker], list[TemplateSyntaxIssue]]:
-    workbook = load_workbook(path, data_only=False, read_only=True)
     markers: list[TemplateMarker] = []
     issues: list[TemplateSyntaxIssue] = []
     cell_count = 0
-    try:
-        for worksheet in workbook.worksheets:
-            for row in worksheet.iter_rows():
-                for cell in row:
-                    cell_count += 1
-                    if cell_count > _MAX_XLSX_CELLS:
-                        raise ValueError('XLSX template exceeds the inspection cell limit')
-                    value = cell.value
-                    if not isinstance(value, str) or '{{' not in value:
-                        continue
-                    found, problems = _scan_text_markers(
-                        value,
-                        base_locator=TemplateLocator(
-                            part='worksheet',
-                            sheet_name=worksheet.title,
-                            row_number=cell.row,
-                            column_number=cell.column,
-                        ),
-                        unit='worksheet_row',
-                    )
-                    markers.extend(found)
-                    issues.extend(problems)
-    finally:
-        workbook.close()
+    with path.open('rb') as source:
+        workbook = load_workbook(source, data_only=False, read_only=True)
+        try:
+            for worksheet in workbook.worksheets:
+                for row in worksheet.iter_rows():
+                    for cell in row:
+                        cell_count += 1
+                        if cell_count > _MAX_XLSX_CELLS:
+                            raise ValueError('XLSX template exceeds the inspection cell limit')
+                        value = cell.value
+                        if not isinstance(value, str) or '{{' not in value:
+                            continue
+                        found, problems = _scan_text_markers(
+                            value,
+                            base_locator=TemplateLocator(
+                                part='worksheet',
+                                sheet_name=worksheet.title,
+                                row_number=cell.row,
+                                column_number=cell.column,
+                            ),
+                            unit='worksheet_row',
+                        )
+                        markers.extend(found)
+                        issues.extend(problems)
+        finally:
+            workbook.close()
     _apply_row_unit_bounds(markers)
     return markers, issues
 
