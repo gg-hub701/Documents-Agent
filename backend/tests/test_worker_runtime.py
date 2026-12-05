@@ -8,13 +8,20 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from app.api.schemas.uploads import SupportedFormat
 from app.infrastructure.model_gateway import (
     ModelGatewayError,
     OpenAICompatGateway,
 )
 from app.infrastructure.model_gateway.errors import ModelErrorCode
 from app.settings import AppSettings
-from app.worker.composite_executor import CompositeJobExecutor
+from app.worker.composite_executor import (
+    CompositeJobExecutor,
+    LegacyReadToolHandler,
+)
+from app.worker.csv_edit import CsvEditHandler
+from app.worker.csv_read import CsvReadHandler
+from app.worker.office_read import OfficeReadHandler
 from app.worker.runtime import (
     UnavailableModelGateway,
     build_model_gateway,
@@ -112,8 +119,42 @@ def test_composite_registry_contains_office_tools(tmp_path: Path) -> None:
             "ppt.read",
             "ppt.edit",
             "ppt.layout",
+            "csv.read",
+            "csv.transform",
             "pdf.read",
         }.issubset(set(executor.registered_tool_names))
+    finally:
+        engine.dispose()
+
+
+def test_composite_registry_maps_csv_pdf_and_legacy_formats(
+    tmp_path: Path,
+) -> None:
+    settings = AppSettings.from_env(env={}, cwd=tmp_path)
+    engine, runner = build_worker_runner(settings)
+    try:
+        executor = runner.executor
+        assert isinstance(executor, CompositeJobExecutor)
+        assert isinstance(
+            executor.handler_for("document.read", SupportedFormat.TXT),
+            LegacyReadToolHandler,
+        )
+        assert isinstance(
+            executor.handler_for("csv.read", SupportedFormat.CSV),
+            CsvReadHandler,
+        )
+        assert isinstance(
+            executor.handler_for("csv.transform", SupportedFormat.CSV),
+            CsvEditHandler,
+        )
+        assert isinstance(
+            executor.handler_for("pdf.read", SupportedFormat.PDF),
+            OfficeReadHandler,
+        )
+        assert isinstance(
+            executor.handler_for("document.edit", SupportedFormat.CSV),
+            CsvEditHandler,
+        )
     finally:
         engine.dispose()
 

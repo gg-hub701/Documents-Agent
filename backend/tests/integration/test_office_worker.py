@@ -1,17 +1,19 @@
+# pyright: reportMissingTypeStubs=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 import openpyxl
+import pymupdf
 import pytest
 from app.api.schemas.tasks import TurnStatus
 from app.api.schemas.uploads import SupportedFormat
 from app.infrastructure.db.models.artifact import Artifact
-from app.infrastructure.db.models.job import Job, ValidationResult
+from app.infrastructure.db.models.job import Job, ToolInvocation, ValidationResult
 from app.infrastructure.db.models.task import Message
 from app.infrastructure.db.models.upload import (
     DocumentSnapshot as SnapshotRow,
@@ -22,18 +24,23 @@ from app.infrastructure.db.models.upload import (
 from app.infrastructure.model_gateway import FakeModelGateway, ModelOperation
 from app.infrastructure.office.gate import OfficeComGate
 from app.scheduling.capabilities import StaticCapabilityDirectory
-from app.worker.composite_executor import CompositeJobExecutor
+from app.worker.artifact_publisher import ArtifactPublisher
+from app.worker.composite_executor import (
+    CompositeJobExecutor,
+    LegacyReadToolHandler,
+)
+from app.worker.csv_edit import CsvEditHandler
+from app.worker.csv_read import CsvReadHandler
 from app.worker.lease import LeaseManager
+from app.worker.office_edit import OfficeEditHandler
+from app.worker.office_read import OfficeReadHandler
 from app.worker.read_executor import ReadJobExecutor
 from app.worker.runner import WorkerRunner
-from app.worker.tool_registry import ToolHandler, ToolRegistry
+from app.worker.tool_registry import ToolRegistry
 from docx import Document
 from pptx import Presentation
 from sqlalchemy import select
 
-from backend.app.worker.artifact_publisher import ArtifactPublisher
-from backend.app.worker.office_edit import OfficeEditHandler
-from backend.app.worker.office_read import OfficeReadHandler
 from backend.tests.support.agent_fixtures import (
     create_task_with_turn,
     fixed_clock,
@@ -95,20 +102,37 @@ def make_worker_env(
     registry = ToolRegistry()
     office_read = OfficeReadHandler()
     office_edit = OfficeEditHandler()
+    csv_read = CsvReadHandler()
+    csv_edit = CsvEditHandler()
     registry.register(
         "document.read",
-        {SupportedFormat.TXT, SupportedFormat.MD, SupportedFormat.CSV},
-        cast(ToolHandler, legacy),
+        {SupportedFormat.TXT, SupportedFormat.MD},
+        LegacyReadToolHandler(legacy),
     )
     registry.register(
         "document.read",
-        {SupportedFormat.DOCX, SupportedFormat.XLSX, SupportedFormat.PPTX},
+        {SupportedFormat.CSV},
+        csv_read,
+    )
+    registry.register(
+        "document.read",
+        {
+            SupportedFormat.DOCX,
+            SupportedFormat.XLSX,
+            SupportedFormat.PPTX,
+            SupportedFormat.PDF,
+        },
         office_read,
     )
     registry.register(
         "document.edit",
         {SupportedFormat.DOCX, SupportedFormat.XLSX, SupportedFormat.PPTX},
         office_edit,
+    )
+    registry.register(
+        "document.edit",
+        {SupportedFormat.CSV},
+        csv_edit,
     )
     publisher = ArtifactPublisher(
         session_factory=database.sessions,
@@ -165,6 +189,7 @@ async def test_worker_reads_docx_end_to_end(tmp_path: Path) -> None:
     assert answer is not None
     assert "Quarterly revenue grew" in answer.content
     assert snapshot is not None
+    assert answer.metadata_json["snapshot_id"] == snapshot.id
     assert artifact is None
 
 
@@ -179,12 +204,14 @@ async def test_worker_edits_docx_and_publishes_artifact(tmp_path: Path) -> None:
     document = Document()
     document.add_paragraph("Old content")
     document.save(str(fixture.source_path))
+    original_bytes = fixture.source_path.read_bytes()
     fixture.sync_upload_hash()
     fixture.gateway.set_response(
         ModelOperation.UNDERSTAND,
         intent_payload(
             file_ids=(fixture.file_id,),
             task_kinds=("edit",),
+            goal="把第一段改成更新后的内容",
             outputs=[{"label": "updated.docx", "format": "docx"}],
         ),
     )
@@ -210,14 +237,18 @@ async def test_worker_edits_docx_and_publishes_artifact(tmp_path: Path) -> None:
         job = session.scalar(select(Job))
         assert artifact is not None
         assert job is not None
-        validation = session.scalar(
+        validations = session.scalars(
             select(ValidationResult).where(ValidationResult.artifact_id == artifact.id),
-        )
+        ).all()
     assert artifact.state == "published"
     assert job.result_artifact_id == artifact.id
-    assert validation is not None
-    assert validation.status == "passed"
+    assert validations
+    assert all(row.status == "passed" for row in validations)
+    assert fixture.source_path.read_bytes() == original_bytes
     output_path = fixture.database.settings.data_dir / artifact.relative_path
+    output_bytes = output_path.read_bytes()
+    assert artifact.sha256 == hashlib.sha256(output_bytes).hexdigest()
+    assert artifact.size_bytes == len(output_bytes)
     assert "Updated content" in "\n".join(
         paragraph.text for paragraph in Document(str(output_path)).paragraphs
     )
@@ -243,6 +274,7 @@ async def test_worker_rejects_negative_word_locator_without_artifact(
         intent_payload(
             file_ids=(fixture.file_id,),
             task_kinds=("edit",),
+            goal="把最后一段改成更新后的内容",
             outputs=[{"label": "updated.docx", "format": "docx"}],
         ),
     )
@@ -266,13 +298,67 @@ async def test_worker_rejects_negative_word_locator_without_artifact(
     with fixture.database.sessions() as session:
         artifacts = session.scalars(select(Artifact)).all()
         job = session.scalar(select(Job))
+        invocation = session.scalar(select(ToolInvocation))
     assert artifacts == []
     assert job is not None
     assert job.status == "failed"
+    assert invocation is not None
+    assert "plan" not in invocation.request_json
     publish_dir = (
         fixture.database.settings.data_dir / "tasks" / job.task_id / "artifacts"
     )
     assert not publish_dir.exists() or not any(publish_dir.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_worker_retains_validated_plan_when_execution_fails(
+    tmp_path: Path,
+) -> None:
+    fixture = make_worker_env(
+        tmp_path,
+        file_name="report.docx",
+        file_format="docx",
+        instruction="把不存在的段落改成新内容",
+    )
+    document = Document()
+    document.add_paragraph("Only paragraph")
+    document.save(str(fixture.source_path))
+    fixture.sync_upload_hash()
+    fixture.gateway.set_response(
+        ModelOperation.UNDERSTAND,
+        intent_payload(
+            file_ids=(fixture.file_id,),
+            task_kinds=("edit",),
+            goal="把不存在的段落改成新内容",
+            outputs=[{"label": "updated.docx", "format": "docx"}],
+        ),
+    )
+    fixture.gateway.set_response(
+        ModelOperation.GENERATE_SPEC,
+        {
+            "operations": [
+                {
+                    "operation": "replace_paragraph",
+                    "locator": {"part": "body", "paragraph_index": 99},
+                    "text": "Updated content",
+                },
+            ],
+            "refresh_fields": False,
+        },
+    )
+
+    result = await fixture.runner.run_once()
+
+    assert result.turn_status is TurnStatus.FAILED
+    with fixture.database.sessions() as session:
+        invocation = session.scalar(select(ToolInvocation))
+        artifacts = session.scalars(select(Artifact)).all()
+    assert invocation is not None
+    assert invocation.request_json["plan"]["operations"][0]["locator"][
+        "paragraph_index"
+    ] == 99
+    assert invocation.request_json["plan_sha256"]
+    assert artifacts == []
 
 
 @pytest.mark.asyncio
@@ -295,6 +381,7 @@ async def test_worker_edits_xlsx_end_to_end(tmp_path: Path) -> None:
         intent_payload(
             file_ids=(fixture.file_id,),
             task_kinds=("edit",),
+            goal="清理表格空白",
             outputs=[{"label": "cleaned.xlsx", "format": "xlsx"}],
         ),
     )
@@ -353,8 +440,127 @@ async def test_worker_reads_pptx_end_to_end(tmp_path: Path) -> None:
             select(Message).where(Message.role == "assistant"),
         )
         snapshot = session.scalar(select(SnapshotRow))
-        artifact = session.scalar(select(Artifact))
+        artifacts = session.scalars(select(Artifact)).all()
     assert answer is not None
     assert "slide:1" in answer.content
+    assert "Roadmap" in answer.content
     assert snapshot is not None
-    assert artifact is None
+    assert artifacts == []
+
+
+@pytest.mark.asyncio
+async def test_worker_reads_csv_end_to_end(tmp_path: Path) -> None:
+    fixture = make_worker_env(
+        tmp_path,
+        file_name="orders.csv",
+        file_format="csv",
+    )
+    fixture.source_path.write_text(
+        "name,amount\nAlice,10\nBob,20\n",
+        encoding="utf-8",
+    )
+    fixture.sync_upload_hash()
+    fixture.gateway.set_response(
+        ModelOperation.UNDERSTAND,
+        intent_payload(
+            file_ids=(fixture.file_id,),
+            selected_role="data_source",
+        ),
+    )
+
+    result = await fixture.runner.run_once()
+
+    assert result.turn_status is TurnStatus.SUCCEEDED
+    with fixture.database.sessions() as session:
+        answer = session.scalar(
+            select(Message).where(Message.role == "assistant"),
+        )
+        snapshot = session.scalar(select(SnapshotRow))
+        artifacts = session.scalars(select(Artifact)).all()
+    assert answer is not None
+    assert "row:2" in answer.content
+    assert snapshot is not None
+    assert snapshot.format == "csv"
+    assert artifacts == []
+
+
+@pytest.mark.asyncio
+async def test_worker_edits_csv_and_publishes_artifact(tmp_path: Path) -> None:
+    fixture = make_worker_env(
+        tmp_path,
+        file_name="orders.csv",
+        file_format="csv",
+        instruction="清理表格空白并去重",
+    )
+    fixture.source_path.write_text(
+        "name,amount\n Alice ,10\nAlice,10\nBob,20\n",
+        encoding="utf-8",
+    )
+    original_bytes = fixture.source_path.read_bytes()
+    fixture.sync_upload_hash()
+    fixture.gateway.set_response(
+        ModelOperation.UNDERSTAND,
+        intent_payload(
+            file_ids=(fixture.file_id,),
+            task_kinds=("edit",),
+            selected_role="data_source",
+            goal="清理表格空白并去重",
+            outputs=[{"label": "cleaned.csv", "format": "csv"}],
+        ),
+    )
+    fixture.gateway.set_response(
+        ModelOperation.GENERATE_SPEC,
+        {
+            "trim_whitespace": True,
+            "deduplicate_columns": ["name", "amount"],
+        },
+    )
+
+    result = await fixture.runner.run_once()
+
+    assert result.turn_status is TurnStatus.SUCCEEDED
+    with fixture.database.sessions() as session:
+        artifact = session.scalar(select(Artifact))
+        job = session.scalar(select(Job))
+    assert artifact is not None
+    assert job is not None
+    assert job.result_artifact_id == artifact.id
+    assert fixture.source_path.read_bytes() == original_bytes
+    output_path = fixture.database.settings.data_dir / artifact.relative_path
+    assert output_path.read_text(encoding="utf-8") == (
+        "name,amount\nAlice,10\nBob,20\n"
+    )
+
+
+@pytest.mark.asyncio
+async def test_worker_reads_pdf_end_to_end(tmp_path: Path) -> None:
+    fixture = make_worker_env(
+        tmp_path,
+        file_name="invoice.pdf",
+        file_format="pdf",
+    )
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text((72, 72), "Invoice total 42")
+    document.save(fixture.source_path)
+    document.close()
+    fixture.sync_upload_hash()
+    fixture.gateway.set_response(
+        ModelOperation.UNDERSTAND,
+        intent_payload(file_ids=(fixture.file_id,)),
+    )
+
+    result = await fixture.runner.run_once()
+
+    assert result.turn_status is TurnStatus.SUCCEEDED
+    with fixture.database.sessions() as session:
+        answer = session.scalar(
+            select(Message).where(Message.role == "assistant"),
+        )
+        snapshot = session.scalar(select(SnapshotRow))
+        artifacts = session.scalars(select(Artifact)).all()
+    assert answer is not None
+    assert "page:1" in answer.content
+    assert snapshot is not None
+    assert snapshot.format == "pdf"
+    assert artifacts == []

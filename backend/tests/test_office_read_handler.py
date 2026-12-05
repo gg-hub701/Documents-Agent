@@ -14,6 +14,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import openpyxl
+import pymupdf
 import pytest
 from app.api.schemas.uploads import SupportedFormat
 from app.documents.snapshot import DocumentSnapshot, DocumentToolError
@@ -263,3 +264,58 @@ async def test_table_only_docx_is_not_empty(tmp_path: Path) -> None:
     citations = result.evidence["citations"]
     assert any(citation["locator"].startswith("table:") for citation in citations)
     assert "Revenue grew 12%" in result.message
+
+
+@pytest.mark.asyncio
+async def test_pdf_read_returns_page_locator_and_text(tmp_path: Path) -> None:
+    source = tmp_path / "invoice.pdf"
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text((72, 72), "Invoice total 42")
+    document.save(source)
+    document.close()
+
+    result = await OfficeReadHandler().execute(
+        make_read_context(source, "pdf"),
+    )
+
+    assert result.status == "succeeded"
+    assert result.snapshot is not None
+    assert result.snapshot.format == "pdf"
+    assert result.message is not None
+    assert "page:1" in result.message
+    assert "Invoice total 42" in result.message
+    assert result.output_path is None
+
+
+@pytest.mark.asyncio
+async def test_unsupported_read_format_returns_stable_error(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "image.png"
+    source.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    result = await OfficeReadHandler().execute(
+        make_read_context(source, "png"),
+    )
+
+    assert result.status == "failed"
+    assert result.error_code == "TOOL_NOT_REGISTERED"
+
+
+@pytest.mark.asyncio
+async def test_oversized_read_summary_is_capped_and_warned(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "long.docx"
+    document = Document()
+    document.add_paragraph("x" * 5_000)
+    document.save(source)
+
+    result = await OfficeReadHandler().execute(
+        make_read_context(source, "docx"),
+    )
+
+    assert result.message is not None
+    assert "SUMMARY_TRUNCATED" in result.warnings
+    assert len(result.message) < 2_000

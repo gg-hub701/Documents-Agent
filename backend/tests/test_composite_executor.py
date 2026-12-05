@@ -3,7 +3,6 @@ import io
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
 from uuid import uuid4
 
 import openpyxl
@@ -19,16 +18,21 @@ from app.infrastructure.db.models.job import (
 from app.infrastructure.db.models.upload import ContentChunk, UploadedFile
 from app.infrastructure.model_gateway import FakeModelGateway, ModelOperation
 from app.infrastructure.office.gate import OfficeComGate
+from app.worker.artifact_publisher import ArtifactPublisher
+from app.worker.composite_executor import (
+    CompositeJobExecutor,
+    LegacyReadToolHandler,
+)
+from app.worker.csv_edit import CsvEditHandler
+from app.worker.csv_read import CsvReadHandler
 from app.worker.executor import JobExecutionOutcome, JobExecutionRequest
+from app.worker.office_edit import OfficeEditHandler
+from app.worker.office_read import OfficeReadHandler
+from app.worker.tool_registry import ToolRegistry
 from docx import Document
 from pydantic import JsonValue
 from sqlalchemy import func, select
 
-from backend.app.worker.artifact_publisher import ArtifactPublisher
-from backend.app.worker.composite_executor import CompositeJobExecutor
-from backend.app.worker.office_edit import OfficeEditHandler
-from backend.app.worker.office_read import OfficeReadHandler
-from backend.app.worker.tool_registry import ToolHandler, ToolRegistry
 from backend.tests.support.agent_fixtures import (
     TestDatabase,
     create_task_with_turn,
@@ -95,6 +99,8 @@ def make_composite_fixture(
         buffer = io.BytesIO()
         presentation.save(buffer)
         body = buffer.getvalue()
+    elif file_format == "csv":
+        body = b"name,amount\nAlice,10\nBob,20\n"
     else:
         body = b"plain text"
     digest = hashlib.sha256(body).hexdigest()
@@ -147,11 +153,18 @@ def make_composite_fixture(
     registry = ToolRegistry()
     office_read = OfficeReadHandler()
     office_edit = OfficeEditHandler()
+    csv_read = CsvReadHandler()
+    csv_edit = CsvEditHandler()
     legacy = RecordingLegacyRead()
     registry.register(
         "document.read",
-        {SupportedFormat.TXT, SupportedFormat.MD, SupportedFormat.CSV},
-        cast(ToolHandler, legacy),
+        {SupportedFormat.TXT, SupportedFormat.MD},
+        LegacyReadToolHandler(legacy),
+    )
+    registry.register(
+        "document.read",
+        {SupportedFormat.CSV},
+        csv_read,
     )
     registry.register(
         "document.read",
@@ -162,6 +175,11 @@ def make_composite_fixture(
         "document.edit",
         {SupportedFormat.DOCX, SupportedFormat.XLSX, SupportedFormat.PPTX},
         office_edit,
+    )
+    registry.register(
+        "document.edit",
+        {SupportedFormat.CSV},
+        csv_edit,
     )
     publisher = ArtifactPublisher(
         session_factory=database.sessions,
@@ -210,6 +228,15 @@ async def test_composite_executor_runs_office_read_and_persists_snapshot(
     with fixture.database.sessions() as session:
         assert session.scalar(select(func.count(ContentChunk.id))) == 1
         assert session.scalar(select(func.count(Artifact.id))) == 0
+        invocation = session.scalar(select(ToolInvocation))
+        job = session.get(Job, fixture.request.job_id)
+        attempt = session.get(JobAttempt, fixture.request.attempt_id)
+    assert invocation is not None
+    assert invocation.status == "succeeded"
+    assert job is not None
+    assert job.tool_call_count == 1
+    assert attempt is not None
+    assert attempt.tool_call_count == 1
 
 
 @pytest.mark.asyncio
@@ -288,8 +315,12 @@ async def test_composite_executor_runs_office_edit_and_publishes(
 
 
 @pytest.mark.asyncio
-async def test_composite_executor_delegates_txt_read(tmp_path: Path) -> None:
-    fixture = make_composite_fixture(tmp_path, file_format="txt")
+@pytest.mark.parametrize("file_format", ["txt", "md"])
+async def test_composite_executor_delegates_legacy_read(
+    tmp_path: Path,
+    file_format: str,
+) -> None:
+    fixture = make_composite_fixture(tmp_path, file_format=file_format)
     outcome = await fixture.executor.execute(fixture.request)
 
     assert outcome.status == "succeeded"
@@ -305,6 +336,38 @@ async def test_composite_executor_reports_unregistered_tool(
 
     assert outcome.status == "failed"
     assert outcome.error_code == "TOOL_NOT_REGISTERED"
+
+
+@pytest.mark.asyncio
+async def test_composite_executor_can_replay_same_attempt(
+    tmp_path: Path,
+) -> None:
+    fixture = make_composite_fixture(
+        tmp_path,
+        job_type="edit",
+        tool_name="document.edit",
+        edit_plan={
+            "operations": [
+                {
+                    "operation": "replace_paragraph",
+                    "locator": {"part": "body", "paragraph_index": 0},
+                    "text": "Updated content",
+                },
+            ],
+            "refresh_fields": False,
+        },
+    )
+
+    first = await fixture.executor.execute(fixture.request)
+    second = await fixture.executor.execute(fixture.request)
+
+    assert first.status == "succeeded"
+    assert second.status == "succeeded"
+    with fixture.database.sessions() as session:
+        invocations = session.scalars(select(ToolInvocation)).all()
+        artifacts = session.scalars(select(Artifact)).all()
+    assert [item.attempt for item in invocations] == [1, 2]
+    assert len(artifacts) == 1
 
 
 def test_composite_executor_exposes_registered_tool_names(

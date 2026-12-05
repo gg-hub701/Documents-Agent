@@ -18,8 +18,9 @@ import shutil
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Protocol
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.schemas.events import (
@@ -67,6 +68,29 @@ class _LegacyReadExecutor(Protocol):
     ) -> JobExecutionOutcome: ...
 
 
+class LegacyReadToolHandler:
+    """Typed registry adapter for the legacy request-based read executor."""
+
+    def __init__(self, executor: ReadJobExecutor | _LegacyReadExecutor) -> None:
+        self._executor = executor
+
+    async def execute(self, context: ToolContext) -> ToolResult:
+        outcome = await self.execute_request(context.request)
+        return ToolResult(
+            status=outcome.status,
+            summary=outcome.summary,
+            warnings=outcome.warning_codes,
+            error_code=outcome.error_code,
+            error_message=outcome.error_message,
+        )
+
+    async def execute_request(
+        self,
+        request: JobExecutionRequest,
+    ) -> JobExecutionOutcome:
+        return await self._executor.execute(request)
+
+
 # Producers store digests via ``hexdigest()``, so the frozen form is lowercase hex.
 _FROZEN_DIGEST = re.compile(r"\A[0-9a-f]{64}\Z")
 
@@ -111,6 +135,7 @@ def resolve_job_inputs(
             relative_path = uploaded.stored_name
             file_format = _supported_format(uploaded.format)
             original_name = uploaded.original_name
+            expected_size = uploaded.size_bytes
         elif kind == "artifact":
             artifact = session.get(Artifact, input_id)
             if (
@@ -130,10 +155,17 @@ def resolve_job_inputs(
                 if isinstance(configured_name, str) and configured_name
                 else f"{artifact.id}.{artifact.format}"
             )
+            expected_size = artifact.size_bytes
         else:
             raise InputResolutionError(
                 "TOOL_INPUT_INVALID",
                 f"不支持的输入类型: {kind}",
+            )
+        normalized_role = role.strip()
+        if not normalized_role:
+            raise InputResolutionError(
+                "TOOL_INPUT_INVALID",
+                "输入文件角色不能为空",
             )
         try:
             path = resolve_relative_path(data_dir, relative_path)
@@ -148,7 +180,19 @@ def resolve_job_inputs(
                 "TOOL_INPUT_INVALID",
                 "输入文件不存在",
             )
-        actual_hash = _sha256(path)
+        try:
+            actual_size = path.stat().st_size
+            actual_hash = _sha256(path)
+        except OSError as exc:
+            raise InputResolutionError(
+                "TOOL_INPUT_INVALID",
+                "输入文件不可读",
+            ) from exc
+        if actual_size != expected_size:
+            raise InputResolutionError(
+                "TOOL_INPUT_INVALID",
+                "输入文件大小与记录不一致",
+            )
         if actual_hash != frozen_hash:
             raise InputResolutionError(
                 "TOOL_INPUT_INVALID",
@@ -161,7 +205,7 @@ def resolve_job_inputs(
                 format=file_format,
                 path=path,
                 sha256=actual_hash,
-                role=role,
+                role=normalized_role,
                 ordinal=len(resolved),
                 original_name=original_name,
             ),
@@ -197,6 +241,13 @@ class CompositeJobExecutor:
     def registered_tool_names(self) -> tuple[str, ...]:
         return self._registry.registered_names()
 
+    def handler_for(
+        self,
+        tool_name: str,
+        file_format: SupportedFormat,
+    ) -> ToolHandler:
+        return self._registry.resolve(tool_name, file_format)
+
     async def execute(
         self,
         request: JobExecutionRequest,
@@ -212,9 +263,8 @@ class CompositeJobExecutor:
             file_format = inputs[0].format
             tool_name = str(request.execution_spec.get("tool", ""))
             handler = self._registry.resolve(tool_name, file_format)
-            legacy_handler = cast(ToolHandler, self._legacy_read)
-            if handler is legacy_handler:
-                return await self._legacy_read.execute(request)
+            if isinstance(handler, LegacyReadToolHandler):
+                return await handler.execute_request(request)
             return await self._execute_tool(
                 request,
                 tool_name,
@@ -268,6 +318,7 @@ class CompositeJobExecutor:
             office_gate=self._office_gate,
         )
         result: ToolResult | None = None
+        publish_started = False
         try:
             result = await handler.execute(context)
             if result.status == "failed":
@@ -287,6 +338,7 @@ class CompositeJobExecutor:
                     else JobExecutionOutcome.succeeded(result.summary)
                 )
             else:
+                publish_started = True
                 published_edit = self._publisher.publish_edit(context, result)
                 if published_edit.validation_status == "failed":
                     outcome = JobExecutionOutcome.failed(
@@ -306,10 +358,10 @@ class CompositeJobExecutor:
         except Exception:
             outcome = JobExecutionOutcome.failed(
                 "ARTIFACT_PUBLISH_FAILED"
-                if request.job_type != "read"
+                if request.job_type != "read" and publish_started
                 else "TOOL_FAILED",
                 "编辑产物发布失败"
-                if request.job_type != "read"
+                if request.job_type != "read" and publish_started
                 else "工具执行失败",
             )
         duration_ms = int((time.perf_counter() - started) * 1000)
@@ -324,6 +376,8 @@ class CompositeJobExecutor:
             },
             plan_json=result.plan_json if result is not None else None,
         )
+        for item in staged_inputs:
+            item.path.unlink(missing_ok=True)
         return outcome
 
     @staticmethod
@@ -350,6 +404,11 @@ class CompositeJobExecutor:
     ) -> str:
         now = self._clock.now()
         with self._session_factory() as session:
+            previous_attempt = session.scalar(
+                select(func.max(ToolInvocation.attempt)).where(
+                    ToolInvocation.job_attempt_id == request.attempt_id,
+                ),
+            )
             invocation = ToolInvocation(
                 task_id=request.task_id,
                 turn_id=request.turn_id,
@@ -357,7 +416,7 @@ class CompositeJobExecutor:
                 job_attempt_id=request.attempt_id,
                 tool_name=tool_name,
                 tool_version=1,
-                attempt=1,
+                attempt=(previous_attempt or 0) + 1,
                 request_json={
                     "plan_job_id": request.plan_job_id,
                     "tool": tool_name,
