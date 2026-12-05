@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createTask, subscribeEvents } from './client';
+import { createTask, getTemplateInspection, subscribeEvents } from './client';
 import type { CreateTaskRequest, TaskDetail } from './types';
 
 const taskBody: CreateTaskRequest = {
@@ -39,6 +39,28 @@ describe('createTask', () => {
       'Idempotency-Key': 'create-task-key-1',
       'X-Doc-Agent-Request': '1',
     });
+  });
+});
+
+describe('getTemplateInspection', () => {
+  it('loads inspection details through the task-scoped route', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ inspection_id: 'inspection-1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await getTemplateInspection(
+      'task/with space',
+      'inspection/with space',
+    );
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/v1/tasks/task%2Fwith%20space/template-inspections/inspection%2Fwith%20space',
+      expect.objectContaining({ credentials: 'same-origin' }),
+    );
   });
 });
 

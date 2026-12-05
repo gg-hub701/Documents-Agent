@@ -16,6 +16,7 @@ from app.api.routes.health import router as health_router
 from app.api.routes.preview import router as preview_router
 from app.api.routes.task_events import router as task_events_router
 from app.api.routes.tasks import router as tasks_router
+from app.api.routes.template_inspections import router as template_inspections_router
 from app.api.routes.uploads import router as uploads_router
 from app.api.schemas.common import OfficeHealth
 from app.api.security import (
@@ -124,6 +125,7 @@ def create_app(
     application.include_router(delivery_router)
     application.include_router(preview_router)
     application.include_router(task_events_router)
+    application.include_router(template_inspections_router)
     application.include_router(uploads_router)
     install_contract_components(application)
     install_frontend_hosting(application, resolved_settings.frontend_dist)

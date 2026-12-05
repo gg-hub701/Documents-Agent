@@ -15,6 +15,8 @@ export const ROUTES = {
   turns: (taskId: string) => `${API_BASE}/tasks/${enc(taskId)}/turns`,
   events: (taskId: string, afterEventId = 0) =>
     `${API_BASE}/tasks/${enc(taskId)}/events?after_event_id=${Math.max(0, Math.trunc(afterEventId))}`,
+  templateInspection: (taskId: string, inspectionId: string) =>
+    `${API_BASE}/tasks/${enc(taskId)}/template-inspections/${enc(inspectionId)}`,
   uploads: `${API_BASE}/uploads`,
   upload: (uploadId: string) => `${API_BASE}/uploads/${enc(uploadId)}`,
 } as const;

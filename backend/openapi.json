@@ -738,6 +738,7 @@
           "JOB_INPUT_UNAVAILABLE",
           "TEMPLATE_DIAGNOSTIC_BLOCKED",
           "TEMPLATE_MAPPING_REQUIRED",
+          "TEMPLATE_INSPECTION_NOT_FOUND",
           "GENERATION_SPEC_INVALID",
           "QUEUE_FULL",
           "MODEL_UNAVAILABLE",
@@ -2894,6 +2895,29 @@
         "title": "TaskSummary",
         "type": "object"
       },
+      "TemplateDataSourceView": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/FileRole"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "label",
+          "role"
+        ],
+        "title": "TemplateDataSourceView",
+        "type": "object"
+      },
       "TemplateDiagnosedEvent": {
         "additionalProperties": false,
         "properties": {
@@ -2981,6 +3005,341 @@
           "status"
         ],
         "title": "TemplateDiagnosedEventData",
+        "type": "object"
+      },
+      "TemplateDiagnosticView": {
+        "additionalProperties": false,
+        "properties": {
+          "blocks_generation": {
+            "title": "Blocks Generation",
+            "type": "boolean"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "locator": {
+            "$ref": "#/components/schemas/TemplateLocatorView"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "warning",
+              "error"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
+          "suggestion": {
+            "title": "Suggestion",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "severity",
+          "message",
+          "locator",
+          "suggestion",
+          "blocks_generation"
+        ],
+        "title": "TemplateDiagnosticView",
+        "type": "object"
+      },
+      "TemplateFieldMappingView": {
+        "additionalProperties": false,
+        "properties": {
+          "field_path": {
+            "title": "Field Path",
+            "type": "string"
+          },
+          "selector": {
+            "title": "Selector",
+            "type": "string"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field_path",
+          "source_id",
+          "selector"
+        ],
+        "title": "TemplateFieldMappingView",
+        "type": "object"
+      },
+      "TemplateInspectionDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "data_sources": {
+            "items": {
+              "$ref": "#/components/schemas/TemplateDataSourceView"
+            },
+            "title": "Data Sources",
+            "type": "array"
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/TemplateDiagnosticView"
+            },
+            "title": "Diagnostics",
+            "type": "array"
+          },
+          "inspection_id": {
+            "format": "uuid",
+            "title": "Inspection Id",
+            "type": "string"
+          },
+          "mappings": {
+            "items": {
+              "$ref": "#/components/schemas/TemplateFieldMappingView"
+            },
+            "title": "Mappings",
+            "type": "array"
+          },
+          "required_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Required Fields",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "succeeded",
+              "warning",
+              "blocked",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "task_id": {
+            "format": "uuid",
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "inspection_id",
+          "task_id",
+          "status"
+        ],
+        "title": "TemplateInspectionDetail",
+        "type": "object"
+      },
+      "TemplateLocatorView": {
+        "additionalProperties": false,
+        "properties": {
+          "cell_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cell Index"
+          },
+          "char_end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Char End"
+          },
+          "char_start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Char Start"
+          },
+          "column_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Number"
+          },
+          "paragraph_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paragraph Index"
+          },
+          "part": {
+            "title": "Part",
+            "type": "string"
+          },
+          "row_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Index"
+          },
+          "row_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Number"
+          },
+          "run_end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run End"
+          },
+          "run_start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Start"
+          },
+          "shape_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shape Id"
+          },
+          "shape_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shape Name"
+          },
+          "shape_path": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Shape Path",
+            "type": "array"
+          },
+          "sheet_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sheet Name"
+          },
+          "slide_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slide Index"
+          },
+          "slide_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slide Number"
+          },
+          "table_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Table Index"
+          },
+          "unit_end_row": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit End Row"
+          },
+          "unit_start_row": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Start Row"
+          }
+        },
+        "required": [
+          "part"
+        ],
+        "title": "TemplateLocatorView",
         "type": "object"
       },
       "TextEncodingPreflight": {
@@ -4259,6 +4618,59 @@
         "summary": "Task Events",
         "tags": [
           "events"
+        ]
+      }
+    },
+    "/api/v1/tasks/{task_id}/template-inspections/{inspection_id}": {
+      "get": {
+        "operationId": "get_template_inspection_api_v1_tasks__task_id__template_inspections__inspection_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "inspection_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Inspection Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateInspectionDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Template Inspection",
+        "tags": [
+          "templates"
         ]
       }
     },
