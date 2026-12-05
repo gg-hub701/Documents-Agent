@@ -30,6 +30,7 @@ class OpenAICompatConfig:
     timeout_seconds: float = 60.0
     max_attempts: int = 3
     backoff_seconds: float = 0.5
+    max_schema_replans: int = 1
 
     def __post_init__(self) -> None:
         parsed = urlsplit(self.base_url)
@@ -57,6 +58,8 @@ class OpenAICompatConfig:
             raise ModelConfigurationError("模型请求次数必须至少为一次")
         if self.backoff_seconds < 0:
             raise ModelConfigurationError("重试退避时间不能为负数")
+        if self.max_schema_replans < 0:
+            raise ModelConfigurationError("Schema 重规划次数不能为负数")
 
     @property
     def endpoint(self) -> str:
@@ -95,6 +98,10 @@ class OpenAICompatConfig:
                 source.get("MODEL_REQUEST_TIMEOUT_SECONDS", "60"),
                 "MODEL_REQUEST_TIMEOUT_SECONDS",
             ),
+            max_schema_replans=_non_negative_int(
+                source.get("DOC_AGENT_MAX_SCHEMA_REPLANS", "1"),
+                "DOC_AGENT_MAX_SCHEMA_REPLANS",
+            ),
         )
 
 
@@ -105,6 +112,16 @@ def _positive_float(raw: str, name: str) -> float:
         raise ModelConfigurationError(f"{name} 必须是正数") from exc
     if value <= 0:
         raise ModelConfigurationError(f"{name} 必须是正数")
+    return value
+
+
+def _non_negative_int(raw: str, name: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ModelConfigurationError(f"{name} 必须是非负整数") from exc
+    if value < 0:
+        raise ModelConfigurationError(f"{name} 必须是非负整数")
     return value
 
 
@@ -373,6 +390,8 @@ class OpenAICompatGateway:
         input_value: JsonValue,
         images: Sequence[bytes],
         schema: type[BaseModel],
+        *,
+        schema_error: str | None = None,
     ) -> dict[str, JsonValue]:
         system_text = (
             "你是本地文档 Agent 的结构化输出器。只输出符合给定 JSON Schema 的 JSON 对象。"
@@ -397,6 +416,16 @@ class OpenAICompatGateway:
                 {
                     "type": "image_url",
                     "image_url": {"url": f"data:{media_type};base64,{encoded}"},
+                }
+            )
+        if schema_error:
+            parts.append(
+                {
+                    "type": "text",
+                    "text": (
+                        "上一次输出未通过结构校验："
+                        f"{schema_error}。请重新输出完整、仅包含 Schema 内字段的 JSON 对象。"
+                    ),
                 }
             )
         return cast(
@@ -455,13 +484,15 @@ class OpenAICompatGateway:
     ) -> SchemaT:
         started_at = self._clock.monotonic()
         attempts = 0
+        transport_attempts = 0
+        schema_replans = 0
         prompt_tokens = 0
         completion_tokens = 0
         input_sha256 = _digest(input_value)
         payload = self._payload(operation, model, input_value, images, schema)
         try:
-            for attempt in range(1, self._config.max_attempts + 1):
-                attempts = attempt
+            while True:
+                attempts += 1
                 try:
                     response = await self._transport.post(
                         url=self._config.endpoint,
@@ -489,7 +520,34 @@ class OpenAICompatGateway:
                             response.body,
                             "completion_tokens",
                         )
-                        result = self._validate(response.body, schema)
+                        try:
+                            result = self._validate(response.body, schema)
+                        except ModelGatewayError as schema_exc:
+                            if (
+                                schema_exc.code
+                                is ModelErrorCode.MODEL_SCHEMA_INVALID
+                                and schema_replans
+                                < self._config.max_schema_replans
+                            ):
+                                # Re-formatting is not a network retry: it has
+                                # its own budget and feeds the validation error
+                                # back to the model instead of resending blindly.
+                                schema_replans += 1
+                                payload = self._payload(
+                                    operation,
+                                    model,
+                                    input_value,
+                                    images,
+                                    schema,
+                                    schema_error=", ".join(schema_exc.details)
+                                    or "response:invalid_json",
+                                )
+                                await self._clock.sleep(
+                                    self._config.backoff_seconds
+                                    * (2 ** (schema_replans - 1)),
+                                )
+                                continue
+                            raise
                         self.usage.append(
                             ModelUsage(
                                 operation=operation,
@@ -504,9 +562,14 @@ class OpenAICompatGateway:
                         return result
                     error = _status_error(response)
 
-                if error.retryable and attempt < self._config.max_attempts:
+                transport_attempts += 1
+                if (
+                    error.retryable
+                    and transport_attempts < self._config.max_attempts
+                ):
                     await self._clock.sleep(
-                        self._config.backoff_seconds * (2 ** (attempt - 1)),
+                        self._config.backoff_seconds
+                        * (2 ** (transport_attempts - 1)),
                     )
                     continue
                 raise error
@@ -523,7 +586,6 @@ class OpenAICompatGateway:
                 )
             )
             raise
-        raise ModelGatewayError(ModelErrorCode.MODEL_REQUEST_FAILED)
 
 
 def _image_media_type(content: bytes) -> str:
