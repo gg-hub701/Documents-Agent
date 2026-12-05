@@ -122,7 +122,7 @@ export function ResultGroupCard({ group, onPreview }: ResultGroupCardProps) {
         ))}
       </ol>
       {group.warnings.length > 0 ? (
-        <ul className="result-warnings" aria-label="结果集警告">
+        <ul className="result-warnings" aria-label="结果集提示">
           {group.warnings.map((warning) => (
             <li key={warning}>{warning}</li>
           ))}

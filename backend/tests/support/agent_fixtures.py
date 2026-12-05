@@ -220,6 +220,13 @@ class CapturingGateway:
     ) -> Any:
         return await self._delegate.vision(images_or_regions, prompt, output_schema)
 
+    async def report(
+        self,
+        context: Mapping[str, JsonValue],
+        output_schema: type[Any],
+    ) -> Any:
+        return await self._delegate.report(context, output_schema)
+
 
 def intent_payload(
     *,

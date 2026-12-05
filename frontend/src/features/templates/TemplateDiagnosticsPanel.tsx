@@ -1,4 +1,6 @@
 import type { ReactNode } from 'react';
+
+import { withoutWarningWording } from '../../lib/text/neutralize';
 import { Alert, Empty, Tag } from 'antd';
 
 import {
@@ -33,7 +35,7 @@ function severityTag(diagnostic: TemplateDiagnosticView): ReactNode {
   if (diagnostic.severity === 'error') {
     return <Tag color="red">阻断</Tag>;
   }
-  return <Tag color="orange">警告</Tag>;
+  return <Tag color="orange">提示</Tag>;
 }
 
 export function TemplateDiagnosticsPanel({
@@ -55,7 +57,7 @@ export function TemplateDiagnosticsPanel({
     : 'error';
   const bannerMessage = check.ready
     ? hasWarning
-      ? '模板可生成，仍存在警告项，请留意建议'
+      ? '模板可生成，仍存在提示项，请留意建议'
       : '模板校验通过，可以生成'
     : check.reasons.join('；');
 
@@ -87,9 +89,9 @@ export function TemplateDiagnosticsPanel({
                     {describeLocator(diagnostic.locator)}
                   </span>
                 </div>
-                <p className="template-diagnostic__message">{diagnostic.message}</p>
+                <p className="template-diagnostic__message">{withoutWarningWording(diagnostic.message)}</p>
                 {diagnostic.suggestion ? (
-                  <p className="template-diagnostic__suggestion">建议：{diagnostic.suggestion}</p>
+                  <p className="template-diagnostic__suggestion">建议：{withoutWarningWording(diagnostic.suggestion)}</p>
                 ) : null}
               </li>
             ))}

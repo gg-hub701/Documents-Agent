@@ -116,7 +116,7 @@ describe('结果区（T68：结果、血缘、警告与下载入口）', () => {
       model: buildTaskResultModel(makePartialSuccessDetail()),
     });
 
-    // 阻塞原因在任务级警告区和 Job 通知里各出现一次，这里断言"至少可见"
+    // 阻塞原因在任务提示区和 Job 通知里各出现一次，这里断言"至少可见"
     expect((await screen.findAllByText(/前驱产物的哈希校验失败/)).length).toBeGreaterThan(0);
 
     const blockedSection = container.querySelector('[aria-label="阻塞与失败"]');
@@ -129,7 +129,7 @@ describe('结果区（T68：结果、血缘、警告与下载入口）', () => {
     expect(blockedSection?.querySelector(`[data-job="${JOB_BLOCKED}"]`)).not.toBeNull();
   });
 
-  it('AC-044：警告在结果卡与任务级常驻区同时可见，但仍允许下载', async () => {
+  it('AC-044：提示在结果卡与任务级常驻区同时可见，但仍允许下载', async () => {
     const model = buildTaskResultModel(
       makeGenerateThenConvertDetail({
         convertStatus: 'warning',
@@ -139,9 +139,9 @@ describe('结果区（T68：结果、血缘、警告与下载入口）', () => {
     const { container } = renderView({ model });
 
     await screen.findByTestId('preview-panel');
-    const taskWarnings = container.querySelector('[aria-label="任务级警告"]');
+    const taskWarnings = container.querySelector('[aria-label="任务提示"]');
     expect(taskWarnings?.textContent).toContain('第 2 页字体回退');
-    const resultWarnings = container.querySelector('[aria-label="结果警告"]');
+    const resultWarnings = container.querySelector('[aria-label="结果提示"]');
     expect(resultWarnings?.textContent).toContain('第 2 页字体回退');
     expect(screen.getAllByRole('link', { name: /下载 PDF/ }).length).toBeGreaterThan(0);
   });

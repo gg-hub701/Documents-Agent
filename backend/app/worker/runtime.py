@@ -76,6 +76,14 @@ class UnavailableModelGateway:
         del context, output_schema
         self._raise()
 
+    async def report(
+        self,
+        context: Mapping[str, JsonValue],
+        output_schema: type[SchemaT],
+    ) -> SchemaT:
+        del context, output_schema
+        self._raise()
+
     async def vision(
         self,
         images_or_regions: Sequence[bytes],

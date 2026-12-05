@@ -180,7 +180,7 @@ class ReadJobExecutor:
             status=status,
         )
         summary = (
-            f"已读取 {len(uploads)} 个文件，带 {len(set(warnings))} 条警告"
+            f"已读取 {len(uploads)} 个文件，带 {len(set(warnings))} 条提示"
             if warnings
             else f"已读取 {len(uploads)} 个文件并给出带来源定位的回答"
         )
@@ -462,7 +462,7 @@ class ReadJobExecutor:
                 job_id=request.job_id,
                 event_type="tool.finished",
                 severity="warning" if status == "warning" else "success",
-                message="文档读取完成" if status != "warning" else "文档读取完成但有警告",
+                message="文档读取完成" if status != "warning" else "文档读取完成（含提示）",
                 data=ToolFinishedEventData(
                     tool_name=READ_TOOL_NAME,
                     status="warning" if status == "warning" else "succeeded",
@@ -477,7 +477,7 @@ class ReadJobExecutor:
                 job_id=request.job_id,
                 event_type="validation.finished",
                 severity="warning" if status == "warning" else "success",
-                message="读取验证通过" if status != "warning" else "读取验证有警告",
+                message="读取验证通过" if status != "warning" else "读取验证通过（含提示）",
                 data=ValidationFinishedEventData(
                     validator=READ_VALIDATOR,
                     status="warning" if status == "warning" else "passed",

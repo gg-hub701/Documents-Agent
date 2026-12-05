@@ -291,6 +291,24 @@ def _status_error(response: ProviderResponse) -> ModelGatewayError:
     )
 
 
+_OPERATION_GUIDANCE: dict[ModelOperation, str] = {
+    ModelOperation.UNDERSTAND: "把用户指令与文件事实整理为结构化理解结果。",
+    ModelOperation.PLAN_DAG: "把理解结果编译为可执行步骤计划。",
+    ModelOperation.MAP_TEMPLATE: "把模板标记与数据画像映射为字段映射。",
+    ModelOperation.GENERATE_SPEC: "把上下文整理为生成规格。",
+    ModelOperation.VISION: "只描述给定图片中的可见内容。",
+    ModelOperation.REPORT: (
+        "根据给定事实撰写本轮运行报告。读取或分析类任务整理结果与结论；"
+        "修改、转换或生成类任务输出修改报告（输入、产出、主要改动、注意事项）。"
+        "只能陈述事实，不得编造未发生的步骤或未产出的文件。"
+        "任务失败时必须写明失败原因。"
+        "报告中不要使用“警告”二字；如需提示风险请写“注意”。"
+        "回答正文已在上一条助手中展示，不要逐字复述回答内容或来源标记（如 [文件名 line:1-3]）。"
+        "body 使用中文纯文本，段落之间换行，列表用「· 」开头，不要使用 Markdown 标记。"
+    ),
+}
+
+
 class OpenAICompatGateway:
     def __init__(
         self,
@@ -383,6 +401,19 @@ class OpenAICompatGateway:
             output_schema,
         )
 
+    async def report(
+        self,
+        context: Mapping[str, JsonValue],
+        output_schema: type[SchemaT],
+    ) -> SchemaT:
+        return await self._complete(
+            ModelOperation.REPORT,
+            self._config.text_model,
+            cast(JsonValue, {"context": context}),
+            (),
+            output_schema,
+        )
+
     def _payload(
         self,
         operation: ModelOperation,
@@ -400,6 +431,7 @@ class OpenAICompatGateway:
         )
         user_value: dict[str, JsonValue] = {
             "operation": operation.value,
+            "guidance": _OPERATION_GUIDANCE.get(operation, ""),
             "input": input_value,
             "output_schema": cast(JsonValue, schema.model_json_schema()),
         }

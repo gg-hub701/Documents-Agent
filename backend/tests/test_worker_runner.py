@@ -10,7 +10,13 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
-from app.api.schemas.tasks import DependencyState, JobStatus, TaskStatus, TurnStatus
+from app.agent.report import REPORT_MESSAGE_KIND
+from app.api.schemas.tasks import (
+    DependencyState,
+    JobStatus,
+    TaskStatus,
+    TurnStatus,
+)
 from app.application.tasks import TaskService
 from app.infrastructure.db.models.artifact import Artifact
 from app.infrastructure.db.models.event import ExecutionEvent
@@ -435,9 +441,7 @@ async def test_reused_plan_reports_persisted_dependency_row_ids(
     assert second.plan is not None
     with database.sessions() as session:
         jobs = session.scalars(
-            select(Job)
-            .where(Job.task_id == task_id)
-            .order_by(Job.plan_index.asc()),
+            select(Job).where(Job.task_id == task_id).order_by(Job.plan_index.asc()),
         ).all()
     assert second.plan.jobs[1].depends_on == (jobs[0].id,)
 
@@ -541,9 +545,7 @@ async def test_answer_clarification_resumes_the_same_turn(tmp_path: Path) -> Non
     assert resumed.plan.turn_id == turn_id
     assert [job.plan_job_id for job in resumed.plan.jobs] == ["read-1"]
     understand_calls = [
-        call
-        for call in gateway.calls
-        if call.operation == ModelOperation.UNDERSTAND
+        call for call in gateway.calls if call.operation == ModelOperation.UNDERSTAND
     ]
     assert len(understand_calls) == 2
     assert "clarification_answers" in understand_calls[1].context_keys
@@ -908,9 +910,7 @@ async def test_lease_loss_mid_dispatch_does_not_finalize_the_task(
         task = session.get(Task, task_id)
         turn = session.get(TaskTurn, turn_id)
         jobs = session.scalars(
-            select(Job)
-            .where(Job.task_id == task_id)
-            .order_by(Job.plan_index.asc()),
+            select(Job).where(Job.task_id == task_id).order_by(Job.plan_index.asc()),
         ).all()
 
     assert task is not None
@@ -977,9 +977,15 @@ async def test_read_task_end_to_end_publishes_answer_but_no_artifact(
         ).all()
         attempts = session.scalars(select(JobAttempt)).all()
         job = session.scalars(select(Job).where(Job.task_id == task_id)).one()
-    answers = [row for row in messages if row.role == "assistant"]
+    answers = [
+        row
+        for row in messages
+        if row.role == "assistant" and row.metadata_json.get("kind") != REPORT_MESSAGE_KIND
+    ]
+    reports = [row for row in messages if row.metadata_json.get("kind") == REPORT_MESSAGE_KIND]
     assert len(answers) == 1
     assert "[notes.txt line:1-" in answers[0].content
+    assert len(reports) == 1
     assert len(validations) == 1
     assert validations[0].artifact_id is None
     assert artifacts == []

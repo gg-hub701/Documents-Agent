@@ -187,7 +187,7 @@ def _summarize_snapshot(
             },
         )
     if snapshot.warnings:
-        lines.append("警告：" + "、".join(snapshot.warnings))
+        lines.append("提示：" + "、".join(snapshot.warnings))
     message = "\n\n".join(lines)
     if len(message) > MAX_SUMMARY_CHARS:
         message = message[:MAX_SUMMARY_CHARS] + "\n\n[内容已截断]"

@@ -122,3 +122,11 @@ class FaultInjectingModelGateway:
             prompt,
             output_schema,
         )
+
+    async def report(
+        self,
+        context: Mapping[str, JsonValue],
+        output_schema: type[SchemaT],
+    ) -> SchemaT:
+        self._raise_fault(ModelOperation.REPORT)
+        return await self._delegate.report(context, output_schema)

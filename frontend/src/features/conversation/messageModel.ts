@@ -4,6 +4,7 @@ import type {
   TaskDetail,
   TurnStatus,
 } from '../../lib/api/types';
+import { withoutWarningWording } from '../../lib/text/neutralize';
 import { getTaskStatusMeta } from '../tasks/taskStatus';
 import { getJobStatusMeta } from '../jobs/jobStatus';
 
@@ -51,7 +52,7 @@ const TURN_STATUS_LABELS: Record<TurnStatus, string> = {
   repairing: '正在修复',
   succeeded: '已完成',
   partial_success: '部分成功',
-  warning: '已完成（有警告）',
+  warning: '已完成',
   failed: '失败',
   interrupted: '已中断',
   cancelled: '已取消',
@@ -68,19 +69,19 @@ const TOOL_STEP_LABELS: Record<string, string> = {
 
 const CONVERSION_RESULT_LABELS = {
   succeeded: '完成',
-  warning: '完成（有警告）',
+  warning: '完成',
   failed: '失败',
 } as const;
 
 const VALIDATION_RESULT_LABELS = {
   passed: '通过',
-  warning: '有警告',
+  warning: '通过',
   failed: '未通过',
 } as const;
 
 const TEMPLATE_STATUS_LABELS = {
   succeeded: '通过',
-  warning: '有警告',
+  warning: '通过',
   blocked: '缺少必需标记',
   failed: '失败',
 } as const;
@@ -161,12 +162,7 @@ export function describeExecutionEvent(
     case 'conversion.finished':
       return {
         text: `${event.data.source_format.toUpperCase()} → ${event.data.target_format.toUpperCase()} 转换${CONVERSION_RESULT_LABELS[event.data.status]}`,
-        tone:
-          event.data.status === 'failed'
-            ? 'danger'
-            : event.data.status === 'warning'
-              ? 'warning'
-              : 'success',
+        tone: event.data.status === 'failed' ? 'danger' : 'success',
       };
     case 'tool.started':
       return {
@@ -176,22 +172,12 @@ export function describeExecutionEvent(
     case 'tool.finished':
       return {
         text: `处理步骤${CONVERSION_RESULT_LABELS[event.data.status]}，用时 ${event.data.duration_ms} 毫秒`,
-        tone:
-          event.data.status === 'failed'
-            ? 'danger'
-            : event.data.status === 'warning'
-              ? 'warning'
-              : 'success',
+        tone: event.data.status === 'failed' ? 'danger' : 'success',
       };
     case 'validation.finished':
       return {
         text: `验证${VALIDATION_RESULT_LABELS[event.data.status]}`,
-        tone:
-          event.data.status === 'failed'
-            ? 'danger'
-            : event.data.status === 'warning'
-              ? 'warning'
-              : 'success',
+        tone: event.data.status === 'failed' ? 'danger' : 'success',
       };
     case 'artifact.ready':
       return { text: '结果产物已生成', tone: 'success' };
@@ -260,7 +246,7 @@ export function buildConversationModel(
     const visibleMessage: ConversationMessage = {
       id: `message-${message.message_id}`,
       role: message.role,
-      content: message.content,
+      content: withoutWarningWording(message.content),
       timestamp: message.created_at,
     };
     const group = groups.find((item) => item.turnId === message.turn_id);
@@ -273,7 +259,7 @@ export function buildConversationModel(
     if (!described) continue;
     const notice: ConversationNotice = {
       id: `event-${event.seq}`,
-      text: described.text,
+      text: withoutWarningWording(described.text),
       tone: described.tone,
       timestamp: event.timestamp,
     };
