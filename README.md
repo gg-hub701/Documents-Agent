@@ -6,7 +6,7 @@
 
 - 已完成 FastAPI、React/Vite、SQLite、Alembic 和 OpenAPI 基础。
 - 已完成本地配置、数据目录守卫、健康检查、结构化 JSON 日志、上传 API 和任务 API。
-- BE3 的 PDF/Word/Excel/PPT 读取与编辑、扫描 PDF 视觉 OCR、Office COM 渲染与视觉检查、PDF/Office/XLSX 预览已实现；Agent DAG、转换注册表、模板、生成和完整前端工作台仍在后续任务中接入。
+- BE3 的 PDF/Word/Excel/PPT 读取与编辑、扫描 PDF 视觉 OCR、Office COM 渲染与视觉检查、PDF/Office/XLSX 预览已实现；Agent DAG、转换注册表、模板、生成和验证主链路已逐步接入，AgentRun 自主多 step 循环仍在规划实现中。
 
 产品需求、技术设计和任务拆分分别以 [Requirements.md](Requirements.md)、[Design.md](Design.md) 和 [tasks.md](tasks.md) 为准。
 
@@ -124,6 +124,29 @@ pnpm --dir frontend build
 ### 模型配置与故障
 
 模型配置完整时 Worker 使用 OpenAI 兼容网关。缺少 `MODEL_BASE_URL`、`MODEL_API_KEY`、`MODEL_TEXT_NAME` 或配置无效时，Worker 仍会启动以便诊断，但依赖模型的任务会以稳定错误码 `MODEL_UNAVAILABLE` 失败，不会生成伪造结果或静默假装成功。补齐环境变量后重新启动应用即可。
+
+### 单会话自主执行策略
+
+后续 Agent 执行采用“任务级 AgentRun + 不可变 step DAG”模型，不允许模型持续修改同一张 DAG。
+
+- 当前 DAG 全部 Job 到达终态后，如果同一任务仍有活动 AgentRun 和剩余预算，模型可以生成结构化 AgentDecision，再生成新的 Intent 和新的不可变 DAG。
+- 单步只读 DAG 合法，适用于先检查文档问题、再根据 Observation 决定修复方案的场景。
+- 全局任务队列空闲不会触发自主 Intent；只有存在活动 AgentRun 且当前 DAG 已结束时才允许继续。
+- 新用户消息优先于自主执行；收到新消息后当前 AgentRun 必须暂停或结束。
+- AgentRun 结束时根据持久化的 Job、产物、验证、警告和 Observation 生成 WorkReport，不展示原始思维链。
+
+当前已实现的是每轮 TurnReport：每个 DAG 终态后，`TurnReportService` 调用 `ModelGateway.report`，从 Job、工具摘要、验证、产物、读取回答和错误事实生成最后一条 `assistant` 消息，标记为 `turn_report`。模型失败时使用确定性回退报告，且每个轮次最多写入一次。AgentRun 级 WorkReport 仍需在现有 TurnReport 之上聚合实现。
+
+已确认的硬限制如下：
+
+| 限制 | 值 |
+|---|---:|
+| 单个 AgentRun 的最大 AgentStep | 6 |
+| 连续只读 AgentStep | 2 |
+| 单个 DAG 的最大 Job | 20 |
+| 整个 AgentRun 最大时长 | 15 分钟 |
+
+连续 2 个 step 没有新增证据、产物、验证事实或问题状态变化时停止；相同决策签名不得重复执行。该能力尚未实现，任务拆分见 [`docs/agent-run-react-division.md`](docs/agent-run-react-division.md)。
 
 ## 本地开发
 
@@ -308,10 +331,11 @@ docs: document local environment and Git workflow
 
 ## 当前已知边界
 
-- BE3 文档工具、Office COM 渲染和预览已实现；完整 Worker DAG、转换注册表、模板、生成和验证修复主链路仍待后续任务接入。
+- BE3 文档工具、Office COM 渲染和预览已实现；Worker DAG、转换注册表、模板、生成和验证修复主链路已逐步接入。
 - 前端目前是最小 Vite 基础，不是完整三栏工作台。
 - 本机 COM smoke 已验证 Word、Excel、PowerPoint 到 PDF；不同 Office 版本和打印设置仍可能造成视觉差异。
 - PDF 仅作为只读输入或后续注册转换结果，不支持编辑。
 - 在交互式 `cmd.exe` 中按 `Ctrl+C` 后，Windows 仍可能在 Launcher 已完成 Worker/API 关闭后显示 `Terminate batch job (Y/N)?`。这是批处理宿主的控制台行为，当前入口要求确认 `N` 或回车后关闭批处理外壳。
+- 每轮 TurnReport 模型调用已实现；AgentRun 自主多 step 循环和跨 step WorkReport 尚未实现，由 AR01 至 AR10 跟踪。
 
 完整 MVP 边界和不在范围内的能力见 [Requirements.md](Requirements.md) 与 [Design.md](Design.md)。
