@@ -61,26 +61,47 @@ def render_event_contract() -> str:
     )
 
 
+def _local_openapi_typescript() -> list[str] | None:
+    """Use the CLI installed under frontend/node_modules, if present."""
+    cli = FRONTEND_ROOT / "node_modules" / "openapi-typescript" / "bin" / "cli.js"
+    if not cli.is_file():
+        return None
+    return [shutil.which("node") or "node", str(cli)]
+
+
 def _run_openapi_typescript(openapi_path: Path, output_path: Path) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    pnpm = shutil.which("pnpm")
-    if pnpm is None:
-        raise RuntimeError("pnpm is required to generate frontend contracts")
     openapi_arg = os.path.relpath(openapi_path, FRONTEND_ROOT)
     output_arg = os.path.relpath(output_path, FRONTEND_ROOT)
-    subprocess.run(
-        [
-            pnpm,
-            "--dir",
-            "frontend",
-            "exec",
-            "openapi-typescript",
-            openapi_arg,
-            "--output",
-            output_arg,
-        ],
-        cwd=ROOT,
-        check=True,
+    local = _local_openapi_typescript()
+    if local is not None:
+        subprocess.run(
+            [*local, openapi_arg, "--output", output_arg],
+            cwd=FRONTEND_ROOT,
+            check=True,
+        )
+        return
+    pnpm = shutil.which("pnpm")
+    if pnpm is not None:
+        completed = subprocess.run(
+            [
+                pnpm,
+                "--dir",
+                "frontend",
+                "exec",
+                "openapi-typescript",
+                openapi_arg,
+                "--output",
+                output_arg,
+            ],
+            cwd=ROOT,
+            check=False,
+        )
+        if completed.returncode == 0:
+            return
+    raise RuntimeError(
+        "pnpm or a local openapi-typescript install is required to generate "
+        "frontend contracts (run `pnpm --dir frontend install`)"
     )
 
 
