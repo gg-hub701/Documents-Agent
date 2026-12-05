@@ -71,9 +71,11 @@ docs/                    设计规格与实施记录
 | `MODEL_TEXT_NAME` | 空 | 文本模型名称 |
 | `MODEL_VISION_NAME` | `MODEL_TEXT_NAME` | 视觉模型名称，未配置时与文本模型相同 |
 | `MODEL_REQUEST_TIMEOUT_SECONDS` | `60` | 外部模型请求超时 |
+| `DOC_AGENT_MAX_SCHEMA_REPLANS` | `1` | 模型输出不符合 Schema 时最多重新格式化的次数；独立于网络重试预算 |
 | `DOC_AGENT_MAX_MODEL_CALLS_PER_JOB` | `12` | 单 Job 模型调用上限 |
 | `DOC_AGENT_MAX_TOOL_CALLS_PER_JOB` | `30` | 单 Job 工具调用上限 |
-| `DOC_AGENT_TASK_TIMEOUT_SECONDS` | `900` | 单任务硬超时 |
+| `DOC_AGENT_TASK_TIMEOUT_SECONDS` | `900` | 单轮硬超时；等待澄清的时间不计入，回答后重新计时 |
+| `DOC_AGENT_MAX_REPAIR_ROUNDS` | `2` | 单个 Job 的修复轮次上限；用尽后标记 `REPAIR_LIMIT_EXCEEDED` |
 | `OFFICE_RENDER_TIMEOUT_SECONDS` | `120` | Office 渲染超时 |
 | `UPLOAD_STAGING_TTL_HOURS` | `24` | 未消费上传的暂存有效期 |
 | `SSE_HEARTBEAT_SECONDS` | `15` | SSE 连接心跳间隔 |

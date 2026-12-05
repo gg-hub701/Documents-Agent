@@ -797,6 +797,19 @@ def test_answered_clarification_cannot_be_answered_again(tmp_path: Path) -> None
     assert replay.status_code == 409
     assert replay.json()["code"] == "TASK_NOT_READY"
 
+    # The rejected replay must not append a second answer message or overwrite
+    # the stored answer, even though both requests targeted a pending row.
+    with app.state.session_factory() as session:
+        messages = session.scalars(
+            select(Message).where(Message.task_id == task_id),
+        ).all()
+        clarification = session.get(Clarification, clarification_id)
+    contents = [message.content for message in messages]
+    assert contents.count("第 1 个") == 1
+    assert "第 2 个" not in contents
+    assert clarification is not None
+    assert clarification.answer == "第 1 个"
+
 
 def test_answer_unknown_clarification_returns_404(tmp_path: Path) -> None:
     app = task_test_app(tmp_path)
