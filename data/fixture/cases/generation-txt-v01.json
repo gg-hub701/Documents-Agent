@@ -1,0 +1,26 @@
+{
+  "title": "季度客户经营报告",
+  "target_format": "txt",
+  "source_refs": ["fixture:samples/csv-minimal-v02.csv"],
+  "structure": {
+    "sections": [
+      {
+        "heading": "经营概览",
+        "level": 1,
+        "paragraphs": ["本季度收入 800 万元，环比增长 12%。"],
+        "bullets": ["新增客户 18 家", "客单价 8.7 万元"],
+        "table": {
+          "columns": ["区域", "客户数", "收入（万元）"],
+          "rows": [
+            ["华东", "42", "365"],
+            ["华南", "31", "271"]
+          ]
+        }
+      }
+    ]
+  },
+  "images": [],
+  "theme": {"name": "plain_business"},
+  "constraints": ["纯文本，不使用 Markdown 语法"],
+  "verification_assertions": ["首行是文档标题", "包含章节标题和表格行"]
+}

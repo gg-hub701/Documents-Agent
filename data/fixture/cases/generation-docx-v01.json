@@ -1,0 +1,38 @@
+{
+  "title": "季度客户经营报告",
+  "target_format": "docx",
+  "source_refs": ["fixture:samples/csv-minimal-v02.csv"],
+  "structure": {
+    "sections": [
+      {
+        "heading": "经营概览",
+        "level": 1,
+        "required_facts": ["本季度客户数环比增长 12%，华东与华南贡献主要增量。"],
+        "paragraphs": ["整体交付周期从 14 天压缩到 9 天，客户满意度维持 4.6 分。"],
+        "bullets": ["新增客户 18 家，流失 3 家", "客单价 8.7 万元，环比持平"],
+        "table": {
+          "columns": ["区域", "客户数", "收入（万元）"],
+          "rows": [
+            ["华东", "42", "365"],
+            ["华南", "31", "271"],
+            ["华北", "17", "134"]
+          ]
+        }
+      },
+      {
+        "heading": "重点客户跟进",
+        "level": 2,
+        "paragraphs": ["前三名客户合计贡献 38% 收入，续约谈判已进入合同评审。"],
+        "bullets": ["北京顺鑫：续约两年", "上海恒达：新增两个模块"]
+      }
+    ]
+  },
+  "images": [],
+  "theme": {"name": "plain_business"},
+  "constraints": ["正文不超过两页", "表格使用三线表样式"],
+  "verification_assertions": [
+    "文档标题为「季度客户经营报告」",
+    "包含两个章节标题",
+    "包含一张 3 行 3 列的区域收入表"
+  ]
+}

@@ -3,7 +3,9 @@ import type { ReactNode } from 'react';
 
 import type { ExecutionEvent, TaskDetail } from '../../lib/api/types';
 import { TASK_EVENT_QUERY_KEYS } from '../../lib/sse/taskEvents';
-import { JobTimeline } from '../jobs/JobTimeline';
+import { JobDagTimelineView } from '../jobs/JobDagTimeline';
+import { TemplateInspectionPanel } from '../templates/TemplateInspectionPanel';
+import type { TemplateGenerationCheck } from '../templates/templates';
 import { InstructionDock } from './InstructionDock';
 import { buildConversationModel } from './messageModel';
 import { TaskContextBar } from './TaskContextBar';
@@ -22,6 +24,7 @@ export interface ConversationPanelProps {
    */
   dock?: ReactNode;
   onViewResults?: (artifactId: string | null) => void;
+  renderTemplateSubmit?: (check: TemplateGenerationCheck) => ReactNode;
 }
 
 /**
@@ -33,6 +36,7 @@ export function ConversationPanel({
   detail,
   dock,
   onViewResults,
+  renderTemplateSubmit,
 }: ConversationPanelProps) {
   const eventsQuery = useQuery<ExecutionEvent[]>({
     queryKey: TASK_EVENT_QUERY_KEYS.timeline(taskId),
@@ -41,7 +45,11 @@ export function ConversationPanel({
     initialData: [],
     staleTime: Infinity,
   });
-  const model = buildConversationModel(detail, eventsQuery.data ?? []);
+  const events = eventsQuery.data ?? [];
+  const model = buildConversationModel(detail, events);
+  const latestTemplateDiagnosis = [...events]
+    .reverse()
+    .find((event) => event.type === 'template.diagnosed');
   const newTurnDisabled = !canStartNewTurn(detail);
   const hasContent =
     model.groups.length > 0 ||
@@ -165,7 +173,24 @@ export function ConversationPanel({
           </section>
         ))}
 
-        <JobTimeline jobs={detail.jobs ?? []} />
+        {latestTemplateDiagnosis ? (
+          <TemplateInspectionPanel
+            taskId={taskId}
+            inspectionId={latestTemplateDiagnosis.data.inspection_id}
+            renderSubmit={renderTemplateSubmit}
+          />
+        ) : null}
+
+        <JobDagTimelineView
+          jobs={detail.jobs ?? []}
+          events={events}
+          publishedArtifactIds={(detail.artifacts ?? [])
+            .filter((artifact) => artifact.state === 'published')
+            .map((artifact) => artifact.artifact_id)}
+          publishedGroupIds={(detail.result_groups ?? [])
+            .filter((group) => group.state === 'published')
+            .map((group) => group.result_group_id)}
+        />
       </div>
 
       <footer className="conversation__dock">

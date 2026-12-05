@@ -72,6 +72,26 @@ def test_xlsx_template_uses_cell_and_full_row_locators(tmp_path: Path) -> None:
     assert repeat[0].locator.unit_end_row == 3
 
 
+def test_xlsx_template_uses_explicit_format_for_extensionless_storage(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / 'template.bin'
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet['A1'] = '{{name}}'
+    workbook.save(source)
+
+    manifest = inspect_template(
+        source,
+        tmp_path,
+        template_format=SupportedFormat.XLSX,
+    )
+
+    assert manifest.format is SupportedFormat.XLSX
+    assert [marker.name for marker in manifest.markers] == ['name']
+
+
 def test_pptx_template_records_slide_shape_and_external_relationship(
     tmp_path: Path,
 ) -> None:

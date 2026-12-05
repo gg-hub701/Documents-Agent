@@ -1,0 +1,38 @@
+{
+  "title": "客户收入明细",
+  "target_format": "xlsx",
+  "source_refs": ["fixture:samples/csv-minimal-v02.csv"],
+  "structure": {
+    "sections": [
+      {
+        "heading": "汇总说明",
+        "level": 1,
+        "paragraphs": ["数据来自 Q3 客户台账，金额单位为万元，已剔除测试账号。"]
+      }
+    ],
+    "tables": [
+      {
+        "columns": ["区域", "客户数", "收入（万元）"],
+        "rows": [
+          ["华东", "42", "365"],
+          ["华南", "31", "271"],
+          ["华北", "17", "134"]
+        ]
+      },
+      {
+        "columns": ["客户", "合同期", "金额（万元）"],
+        "rows": [
+          ["北京顺鑫", "2026-2028", "128"],
+          ["上海恒达", "2026-2027", "96"]
+        ]
+      }
+    ]
+  },
+  "images": [],
+  "theme": {"name": "plain_business"},
+  "constraints": ["表头加粗", "金额保留一位小数"],
+  "verification_assertions": [
+    "工作簿包含两个数据表",
+    "第一个表有三列且首行是表头"
+  ]
+}

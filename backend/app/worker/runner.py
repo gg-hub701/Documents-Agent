@@ -157,6 +157,10 @@ class WorkerRunner:
     def lease(self) -> LeaseManager:
         return self._lease
 
+    @property
+    def executor(self) -> JobExecutor | None:
+        return self._executor
+
     async def run_once(self) -> WorkerCycleResult:
         recovered = self._lease.recover_expired_leases(
             on_recovered=append_recovery_events,

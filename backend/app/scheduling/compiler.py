@@ -11,6 +11,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from uuid import UUID
 
+from pydantic import JsonValue
+
 from app.agent.intent import ConversionTarget, Intent, IntentOutput
 from app.agent.roles import FileProfile
 from app.api.errors import ErrorCode
@@ -53,6 +55,14 @@ DIRECT_GENERATION_FORMATS = frozenset(
     },
 )
 PDF_SPLIT_SOURCE = SupportedFormat.DOCX
+_EXCEL_RECALCULATION_SIGNALS = (
+    "重算",
+    "重新计算",
+    "公式",
+    "recalculate",
+    "recalculation",
+    "formula",
+)
 
 _DEFAULT_VERIFICATION: dict[JobType, tuple[str, ...]] = {
     JobType.READ: ("回答必须包含来源定位",),
@@ -193,6 +203,15 @@ class PlanCompiler:
                 frozenset({candidate.format}),
             )
             job_id = f"edit-{index}"
+            arguments: dict[str, JsonValue] = {
+                "output_label": output.label,
+                "hard_constraints": list(request.intent.hard_constraints),
+            }
+            if (
+                candidate.format is SupportedFormat.XLSX
+                and _requires_excel_recalculation(request.intent)
+            ):
+                arguments["recalculate"] = True
             jobs.append(
                 PlanJob(
                     job_id=job_id,
@@ -205,12 +224,7 @@ class PlanCompiler:
                     ),
                     operation=PlanOperation(
                         tool=EDIT_TOOL,
-                        arguments={
-                            "output_label": output.label,
-                            "hard_constraints": list(
-                                request.intent.hard_constraints
-                            ),
-                        },
+                        arguments=arguments,
                         expected_effect="按用户要求修改指定区域并输出新文件",
                     ),
                     verification_checks=list(
@@ -704,3 +718,10 @@ class PlanCompiler:
             "交付型任务必须声明输出格式",
             details={"task_kinds": [kind.value for kind in intent.task_kinds]},
         )
+
+
+def _requires_excel_recalculation(intent: Intent) -> bool:
+    intent_text = " ".join(
+        (intent.goal, *intent.hard_constraints, *intent.required_operations),
+    ).casefold()
+    return any(signal in intent_text for signal in _EXCEL_RECALCULATION_SIGNALS)

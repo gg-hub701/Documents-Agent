@@ -7,7 +7,7 @@ import hashlib
 import os
 import tempfile
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal, Protocol, Self
 
 from docx import Document
 from docx.document import Document as DocumentObject
@@ -15,7 +15,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from docx.shared import Pt
 from docx.text.paragraph import Paragraph
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.documents.snapshot import DocumentToolError
 from app.documents.word.reader import _word_warnings
@@ -29,6 +29,13 @@ WordOperationName = Literal[
     "set_margins",
 ]
 WordAlignment = Literal["left", "center", "right", "justify", "distribute"]
+_LOCATOR_INDEX_KEYS = (
+    "paragraph_index",
+    "section_index",
+    "table_index",
+    "row",
+    "column",
+)
 
 _ALIGNMENTS: dict[WordAlignment, WD_ALIGN_PARAGRAPH] = {
     "left": WD_ALIGN_PARAGRAPH.LEFT,
@@ -70,6 +77,14 @@ class WordEditOperation(BaseModel):
     space_after_pt: float | None = Field(default=None, ge=0, le=500)
     section_index: int | None = Field(default=None, ge=0)
     margins_pt: dict[str, float] = Field(default_factory=dict[str, float])
+
+    @model_validator(mode="after")
+    def _locator_indices_are_non_negative(self) -> Self:
+        for name in _LOCATOR_INDEX_KEYS:
+            value = self.locator.get(name)
+            if value is not None and _is_negative_index(value):
+                raise ValueError(f"{name} must be a non-negative integer")
+        return self
 
 
 class WordEditPlan(BaseModel):
@@ -122,21 +137,11 @@ def _paragraph_from_locator(
     locator: dict[str, str | int],
 ) -> Paragraph:
     part = str(locator.get("part", "body"))
-    paragraph_index = locator.get("paragraph_index")
-    if not isinstance(paragraph_index, int):
-        raise WordEditError(
-            "INVALID_LOCATOR",
-            "Paragraph operations require an integer paragraph_index",
-        )
+    paragraph_index = _required_locator_index(locator, "paragraph_index")
     if part == "body":
         paragraphs = document.paragraphs
     else:
-        section_index = locator.get("section_index")
-        if not isinstance(section_index, int):
-            raise WordEditError(
-                "INVALID_LOCATOR",
-                "Header/footer operations require a section_index",
-            )
+        section_index = _required_locator_index(locator, "section_index")
         try:
             section = document.sections[section_index]
         except IndexError as exc:
@@ -217,18 +222,9 @@ def _apply_cell_replacement(
     document: DocumentObject,
     operation: WordEditOperation,
 ) -> None:
-    table_index = operation.locator.get("table_index")
-    row = operation.locator.get("row")
-    column = operation.locator.get("column")
-    if not (
-        isinstance(table_index, int)
-        and isinstance(row, int)
-        and isinstance(column, int)
-    ):
-        raise WordEditError(
-            "INVALID_LOCATOR",
-            "Cell replacement requires table_index, row, and column",
-        )
+    table_index = _required_locator_index(operation.locator, "table_index")
+    row = _required_locator_index(operation.locator, "row")
+    column = _required_locator_index(operation.locator, "column")
     if operation.text is None:
         raise WordEditError("INVALID_OPERATION", "Cell replacement requires text")
     try:
@@ -244,6 +240,7 @@ def _apply_margins(
     section_index = operation.section_index
     if section_index is None:
         raise WordEditError("INVALID_OPERATION", "set_margins requires section_index")
+    section_index = _required_index(section_index, "section_index")
     try:
         section = document.sections[section_index]
     except IndexError as exc:
@@ -264,6 +261,42 @@ def _apply_margins(
         setattr(section, attribute, Pt(value))
 
 
+def _is_negative_index(value: object) -> bool:
+    return type(value) is not int or value < 0
+
+
+def _required_index(value: object, name: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise WordEditError(
+            "INVALID_LOCATOR",
+            f"{name} must be a non-negative integer",
+        )
+    return value
+
+
+def _required_locator_index(
+    locator: dict[str, str | int],
+    name: str,
+) -> int:
+    value = locator.get(name)
+    if value is None:
+        raise WordEditError(
+            "INVALID_LOCATOR",
+            f"Word operation requires {name}",
+        )
+    return _required_index(value, name)
+
+
+def _validate_plan_indices(plan: WordEditPlan) -> None:
+    for operation in plan.operations:
+        for name in _LOCATOR_INDEX_KEYS:
+            value = operation.locator.get(name)
+            if value is not None:
+                _required_index(value, name)
+        if operation.section_index is not None:
+            _required_index(operation.section_index, "section_index")
+
+
 def edit_word_document(
     source_path: str | Path,
     output_path: str | Path,
@@ -274,6 +307,7 @@ def edit_word_document(
 ) -> WordEditResult:
     """Apply a validated Word operation plan to a new, verified DOCX file."""
     source, output = _resolve_paths(source_path, output_path, workspace_root)
+    _validate_plan_indices(plan)
     source_hash = _sha256(source)
 
     try:

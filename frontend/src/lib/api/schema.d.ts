@@ -194,6 +194,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{task_id}/template-inspections/{inspection_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Template Inspection */
+        get: operations["get_template_inspection_api_v1_tasks__task_id__template_inspections__inspection_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{task_id}/turns": {
         parameters: {
             query?: never;
@@ -613,7 +630,7 @@ export interface components {
          * ErrorCode
          * @enum {string}
          */
-        ErrorCode: "UNSUPPORTED_FILE_TYPE" | "FILE_TOO_LARGE" | "FILE_COUNT_EXCEEDED" | "ENCRYPTED_FILE" | "MACRO_FILE_REJECTED" | "MALFORMED_FILE" | "PAGE_LIMIT_EXCEEDED" | "ROW_LIMIT_EXCEEDED" | "TEXT_FILE_TOO_LARGE" | "TEXT_ENCODING_UNCERTAIN" | "INVALID_TEXT_ENCODING" | "CSV_DIALECT_UNCERTAIN" | "IMAGE_PIXEL_LIMIT_EXCEEDED" | "IMAGE_DIMENSION_LIMIT_EXCEEDED" | "IMAGE_DECODE_FAILED" | "UNSUPPORTED_CONVERSION" | "CONVERSION_VALIDATION_FAILED" | "JOB_LIMIT_EXCEEDED" | "JOB_DEPENDENCY_DEPTH_EXCEEDED" | "JOB_DEPENDENCY_CYCLE" | "JOB_INPUT_UNAVAILABLE" | "TEMPLATE_DIAGNOSTIC_BLOCKED" | "TEMPLATE_MAPPING_REQUIRED" | "GENERATION_SPEC_INVALID" | "QUEUE_FULL" | "MODEL_UNAVAILABLE" | "MODEL_OUTPUT_INVALID" | "TOOL_TIMEOUT" | "TOOL_FAILED" | "VALIDATION_FAILED" | "BUDGET_MODEL_EXHAUSTED" | "BUDGET_TOOL_EXHAUSTED" | "TASK_TIMEOUT" | "REPAIR_LIMIT_EXCEEDED" | "PATH_FORBIDDEN" | "TASK_NOT_READY" | "ARTIFACT_NOT_AVAILABLE" | "RESULT_GROUP_UNAVAILABLE" | "EVENT_CURSOR_INVALID" | "IDEMPOTENCY_CONFLICT" | "UPLOAD_NOT_FOUND" | "UPLOAD_ALREADY_CONSUMED" | "TASK_NOT_FOUND" | "CURSOR_INVALID";
+        ErrorCode: "UNSUPPORTED_FILE_TYPE" | "FILE_TOO_LARGE" | "FILE_COUNT_EXCEEDED" | "ENCRYPTED_FILE" | "MACRO_FILE_REJECTED" | "MALFORMED_FILE" | "PAGE_LIMIT_EXCEEDED" | "ROW_LIMIT_EXCEEDED" | "TEXT_FILE_TOO_LARGE" | "TEXT_ENCODING_UNCERTAIN" | "INVALID_TEXT_ENCODING" | "CSV_DIALECT_UNCERTAIN" | "IMAGE_PIXEL_LIMIT_EXCEEDED" | "IMAGE_DIMENSION_LIMIT_EXCEEDED" | "IMAGE_DECODE_FAILED" | "UNSUPPORTED_CONVERSION" | "CONVERSION_VALIDATION_FAILED" | "JOB_LIMIT_EXCEEDED" | "JOB_DEPENDENCY_DEPTH_EXCEEDED" | "JOB_DEPENDENCY_CYCLE" | "JOB_INPUT_UNAVAILABLE" | "TEMPLATE_DIAGNOSTIC_BLOCKED" | "TEMPLATE_MAPPING_REQUIRED" | "TEMPLATE_INSPECTION_NOT_FOUND" | "GENERATION_SPEC_INVALID" | "QUEUE_FULL" | "MODEL_UNAVAILABLE" | "MODEL_OUTPUT_INVALID" | "TOOL_TIMEOUT" | "TOOL_FAILED" | "TOOL_NOT_REGISTERED" | "TOOL_INPUT_INVALID" | "EDIT_OPERATION_UNSUPPORTED" | "ARTIFACT_PUBLISH_FAILED" | "VALIDATION_FAILED" | "BUDGET_MODEL_EXHAUSTED" | "BUDGET_TOOL_EXHAUSTED" | "TASK_TIMEOUT" | "REPAIR_LIMIT_EXCEEDED" | "PATH_FORBIDDEN" | "TASK_NOT_READY" | "ARTIFACT_NOT_AVAILABLE" | "RESULT_GROUP_UNAVAILABLE" | "EVENT_CURSOR_INVALID" | "IDEMPOTENCY_CONFLICT" | "UPLOAD_NOT_FOUND" | "UPLOAD_ALREADY_CONSUMED" | "TASK_NOT_FOUND" | "CURSOR_INVALID" | "LOCAL_ACCESS_FORBIDDEN" | "INTERNAL_ERROR";
         /** ErrorResponse */
         ErrorResponse: {
             code: components["schemas"]["ErrorCode"];
@@ -1341,6 +1358,14 @@ export interface components {
              */
             updated_at: string;
         };
+        /** TemplateDataSourceView */
+        TemplateDataSourceView: {
+            /** Label */
+            label: string;
+            role: components["schemas"]["FileRole"];
+            /** Source Id */
+            source_id: string;
+        };
         /** TemplateDiagnosedEvent */
         TemplateDiagnosedEvent: {
             data: components["schemas"]["TemplateDiagnosedEventData"];
@@ -1378,6 +1403,99 @@ export interface components {
              * @enum {string}
              */
             status: "succeeded" | "warning" | "blocked" | "failed";
+        };
+        /** TemplateDiagnosticView */
+        TemplateDiagnosticView: {
+            /** Blocks Generation */
+            blocks_generation: boolean;
+            /** Code */
+            code: string;
+            locator: components["schemas"]["TemplateLocatorView"];
+            /** Message */
+            message: string;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "warning" | "error";
+            /** Suggestion */
+            suggestion: string;
+        };
+        /** TemplateFieldMappingView */
+        TemplateFieldMappingView: {
+            /** Field Path */
+            field_path: string;
+            /** Selector */
+            selector: string;
+            /** Source Id */
+            source_id: string;
+        };
+        /** TemplateInspectionDetail */
+        TemplateInspectionDetail: {
+            /** Data Sources */
+            data_sources?: components["schemas"]["TemplateDataSourceView"][];
+            /** Diagnostics */
+            diagnostics?: components["schemas"]["TemplateDiagnosticView"][];
+            /**
+             * Inspection Id
+             * Format: uuid
+             */
+            inspection_id: string;
+            /** Mappings */
+            mappings?: components["schemas"]["TemplateFieldMappingView"][];
+            /** Required Fields */
+            required_fields?: string[];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "queued" | "succeeded" | "warning" | "blocked" | "failed";
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+        };
+        /** TemplateLocatorView */
+        TemplateLocatorView: {
+            /** Cell Index */
+            cell_index?: number | null;
+            /** Char End */
+            char_end?: number | null;
+            /** Char Start */
+            char_start?: number | null;
+            /** Column Number */
+            column_number?: number | null;
+            /** Paragraph Index */
+            paragraph_index?: number | null;
+            /** Part */
+            part: string;
+            /** Row Index */
+            row_index?: number | null;
+            /** Row Number */
+            row_number?: number | null;
+            /** Run End */
+            run_end?: number | null;
+            /** Run Start */
+            run_start?: number | null;
+            /** Shape Id */
+            shape_id?: number | null;
+            /** Shape Name */
+            shape_name?: string | null;
+            /** Shape Path */
+            shape_path?: number[];
+            /** Sheet Name */
+            sheet_name?: string | null;
+            /** Slide Index */
+            slide_index?: number | null;
+            /** Slide Number */
+            slide_number?: number | null;
+            /** Table Index */
+            table_index?: number | null;
+            /** Unit End Row */
+            unit_end_row?: number | null;
+            /** Unit Start Row */
+            unit_start_row?: number | null;
         };
         /** TextEncodingPreflight */
         TextEncodingPreflight: {
@@ -2058,6 +2176,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_template_inspection_api_v1_tasks__task_id__template_inspections__inspection_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+                inspection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TemplateInspectionDetail"];
                 };
             };
             /** @description Validation Error */

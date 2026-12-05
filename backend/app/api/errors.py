@@ -40,12 +40,17 @@ class ErrorCode(StrEnum):
     JOB_INPUT_UNAVAILABLE = "JOB_INPUT_UNAVAILABLE"
     TEMPLATE_DIAGNOSTIC_BLOCKED = "TEMPLATE_DIAGNOSTIC_BLOCKED"
     TEMPLATE_MAPPING_REQUIRED = "TEMPLATE_MAPPING_REQUIRED"
+    TEMPLATE_INSPECTION_NOT_FOUND = "TEMPLATE_INSPECTION_NOT_FOUND"
     GENERATION_SPEC_INVALID = "GENERATION_SPEC_INVALID"
     QUEUE_FULL = "QUEUE_FULL"
     MODEL_UNAVAILABLE = "MODEL_UNAVAILABLE"
     MODEL_OUTPUT_INVALID = "MODEL_OUTPUT_INVALID"
     TOOL_TIMEOUT = "TOOL_TIMEOUT"
     TOOL_FAILED = "TOOL_FAILED"
+    TOOL_NOT_REGISTERED = "TOOL_NOT_REGISTERED"
+    TOOL_INPUT_INVALID = "TOOL_INPUT_INVALID"
+    EDIT_OPERATION_UNSUPPORTED = "EDIT_OPERATION_UNSUPPORTED"
+    ARTIFACT_PUBLISH_FAILED = "ARTIFACT_PUBLISH_FAILED"
     VALIDATION_FAILED = "VALIDATION_FAILED"
     BUDGET_MODEL_EXHAUSTED = "BUDGET_MODEL_EXHAUSTED"
     BUDGET_TOOL_EXHAUSTED = "BUDGET_TOOL_EXHAUSTED"
@@ -61,6 +66,8 @@ class ErrorCode(StrEnum):
     UPLOAD_ALREADY_CONSUMED = "UPLOAD_ALREADY_CONSUMED"
     TASK_NOT_FOUND = "TASK_NOT_FOUND"
     CURSOR_INVALID = "CURSOR_INVALID"
+    LOCAL_ACCESS_FORBIDDEN = "LOCAL_ACCESS_FORBIDDEN"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
 
 
 class ErrorResponse(ContractModel):
@@ -97,7 +104,7 @@ def _request_id(request: Request) -> UUID:
     return request_id
 
 
-def _error_response(
+def error_response(
     request: Request,
     *,
     status_code: int,
@@ -122,7 +129,7 @@ def _error_response(
 async def _handle_app_error(request: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, AppError):
         raise exc
-    return _error_response(
+    return error_response(
         request,
         status_code=exc.status_code,
         code=exc.code,
@@ -137,7 +144,7 @@ async def _handle_validation_error(
 ) -> JSONResponse:
     if not isinstance(exc, RequestValidationError):
         raise exc
-    return _error_response(
+    return error_response(
         request,
         status_code=422,
         code=ErrorCode.VALIDATION_FAILED,
@@ -166,6 +173,7 @@ async def _request_id_middleware(
                 "http.request.failed",
                 level=logging.ERROR,
                 logger_name="doc_agent.request",
+                exc_info=True,
                 method=request.method,
                 route=route,
                 duration_ms=round((time.perf_counter() - started) * 1000),

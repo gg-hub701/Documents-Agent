@@ -1,0 +1,28 @@
+{
+  "title": "客户收入明细",
+  "target_format": "csv",
+  "source_refs": ["fixture:samples/xlsx-minimal-v02.xlsx"],
+  "structure": {
+    "sections": [
+      {
+        "heading": "数据说明",
+        "level": 1,
+        "paragraphs": ["金额单位为万元，数据截止 2026-09-30。"]
+      }
+    ],
+    "tables": [
+      {
+        "columns": ["区域", "客户数", "收入（万元）"],
+        "rows": [
+          ["华东", "42", "365"],
+          ["华南", "31", "271"],
+          ["华北", "17", "134"]
+        ]
+      }
+    ]
+  },
+  "images": [],
+  "theme": {"name": "plain_business"},
+  "constraints": ["UTF-8 编码", "首行为表头"],
+  "verification_assertions": ["首行是表头「区域,客户数,收入（万元）」", "包含三行数据记录"]
+}

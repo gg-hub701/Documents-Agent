@@ -1,0 +1,4 @@
+template_file,sha256_hash,file_size,format,marker_count,field_markers,repeat_markers,optional_markers,image_markers,syntax_issues,repeat_unit,notes
+docx-template-v01.docx,55793e665b544ec42f27db4f5553e93ab6c88f6e54b67fdddac021e29109880c,37503,docx,12,7,2,2,1,0,items,正文标量+表格单元格+页脚字段+可选块+行内重复块+图片
+xlsx-template-v01.xlsx,3418e33c269ef1ea3a735b1808f902dca2b9ca14f5075ed61053fb7320421b9c,4950,xlsx,7,4,2,0,1,0,rows,行级重复块+合计行+单元格图片
+pptx-template-v01.pptx,a66097070e1a8f5a006b8fdc0e7f934db27c679a9e0bb253376ff73e254eafd5,29388,pptx,10,5,2,2,1,0,items,标题/信息/角标文本框+跨文本框重复项+图片

@@ -1,0 +1,156 @@
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from typing import Never, cast
+
+from pydantic import JsonValue
+from sqlalchemy import Engine
+
+from app.api.schemas.uploads import SupportedFormat
+from app.infrastructure.clock import SystemClock
+from app.infrastructure.db.engine import create_engine_for_path
+from app.infrastructure.db.session import create_session_factory
+from app.infrastructure.model_gateway import (
+    ModelGateway,
+    OpenAICompatConfig,
+    OpenAICompatGateway,
+)
+from app.infrastructure.model_gateway.errors import (
+    ModelErrorCode,
+    ModelGatewayError,
+)
+from app.infrastructure.model_gateway.gateway import SchemaT
+from app.infrastructure.office.gate import OfficeComGate
+from app.settings import AppSettings
+from app.worker.artifact_publisher import ArtifactPublisher
+from app.worker.composite_executor import CompositeJobExecutor
+from app.worker.lease import LeaseManager
+from app.worker.office_edit import OfficeEditHandler
+from app.worker.office_read import OfficeReadHandler
+from app.worker.read_executor import ReadJobExecutor
+from app.worker.runner import WorkerRunner
+from app.worker.tool_registry import ToolHandler, ToolRegistry
+
+
+class UnavailableModelGateway:
+    def _raise(self) -> Never:
+        raise ModelGatewayError(ModelErrorCode.MODEL_RESPONSE_UNAVAILABLE)
+
+    async def understand(
+        self,
+        context: Mapping[str, JsonValue],
+        schema: type[SchemaT],
+    ) -> SchemaT:
+        del context, schema
+        self._raise()
+
+    async def plan_dag(
+        self,
+        intent: Mapping[str, JsonValue],
+        capabilities: Sequence[str],
+        schema: type[SchemaT],
+    ) -> SchemaT:
+        del intent, capabilities, schema
+        self._raise()
+
+    async def map_template(
+        self,
+        manifest: Mapping[str, JsonValue],
+        data_profiles: Sequence[Mapping[str, JsonValue]],
+        schema: type[SchemaT],
+    ) -> SchemaT:
+        del manifest, data_profiles, schema
+        self._raise()
+
+    async def generate_spec(
+        self,
+        context: Mapping[str, JsonValue],
+        output_schema: type[SchemaT],
+    ) -> SchemaT:
+        del context, output_schema
+        self._raise()
+
+    async def vision(
+        self,
+        images_or_regions: Sequence[bytes],
+        prompt: str,
+        output_schema: type[SchemaT],
+    ) -> SchemaT:
+        del images_or_regions, prompt, output_schema
+        self._raise()
+
+
+def build_model_gateway(
+    env: Mapping[str, str] | None = None,
+) -> ModelGateway:
+    try:
+        config = OpenAICompatConfig.from_env(env=env)
+    except ValueError:
+        return cast(ModelGateway, UnavailableModelGateway())
+    return OpenAICompatGateway(config)
+
+
+def build_worker_runner(
+    settings: AppSettings,
+) -> tuple[Engine, WorkerRunner]:
+    clock = SystemClock()
+    engine = create_engine_for_path(settings.database_path)
+    sessions = create_session_factory(engine)
+    gateway = build_model_gateway()
+    legacy_read = ReadJobExecutor(
+        session_factory=sessions,
+        clock=clock,
+        data_dir=settings.data_dir,
+    )
+    office_read = OfficeReadHandler()
+    office_edit = OfficeEditHandler()
+    registry = ToolRegistry()
+    registry.register(
+        "document.read",
+        {SupportedFormat.TXT, SupportedFormat.MD, SupportedFormat.CSV},
+        cast(ToolHandler, legacy_read),
+    )
+    registry.register(
+        "document.read",
+        {SupportedFormat.DOCX, SupportedFormat.XLSX, SupportedFormat.PPTX},
+        office_read,
+    )
+    registry.register(
+        "document.edit",
+        {SupportedFormat.DOCX, SupportedFormat.XLSX, SupportedFormat.PPTX},
+        office_edit,
+    )
+    registry.register("word.read", {SupportedFormat.DOCX}, office_read)
+    registry.register("word.edit", {SupportedFormat.DOCX}, office_edit)
+    registry.register("word.format", {SupportedFormat.DOCX}, office_edit)
+    registry.register("excel.read", {SupportedFormat.XLSX}, office_read)
+    registry.register("excel.transform", {SupportedFormat.XLSX}, office_edit)
+    registry.register("ppt.read", {SupportedFormat.PPTX}, office_read)
+    registry.register("ppt.edit", {SupportedFormat.PPTX}, office_edit)
+    registry.register("ppt.layout", {SupportedFormat.PPTX}, office_edit)
+    registry.register_metadata("pdf.read")
+    publisher = ArtifactPublisher(
+        session_factory=sessions,
+        clock=clock,
+        data_dir=settings.data_dir,
+    )
+    executor = CompositeJobExecutor(
+        session_factory=sessions,
+        clock=clock,
+        data_dir=settings.data_dir,
+        gateway=gateway,
+        office_gate=OfficeComGate(
+            timeout_seconds=settings.office_render_timeout_seconds,
+        ),
+        registry=registry,
+        publisher=publisher,
+        legacy_read=legacy_read,
+    )
+    runner = WorkerRunner(
+        session_factory=sessions,
+        clock=clock,
+        gateway=gateway,
+        lease=LeaseManager(sessions, clock),
+        executor=executor,
+    )
+    return engine, runner

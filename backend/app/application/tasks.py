@@ -28,7 +28,12 @@ from app.api.schemas.tasks import (
     ClarificationSummary,
     CreateTaskRequest,
     CreateTurnRequest,
+    DependencyState,
     EventPreview,
+    JobInputRef,
+    JobStatus,
+    JobSummary,
+    JobType,
     MessageRole,
     MessageSummary,
     ResultGroupSummary,
@@ -38,17 +43,19 @@ from app.api.schemas.tasks import (
     TurnStatus,
     TurnSummary,
 )
-from app.api.schemas.uploads import SupportedFormat, UploadedFileSummary, UploadStatus
+from app.api.schemas.uploads import (
+    FileRole,
+    SupportedFormat,
+    UploadedFileSummary,
+    UploadStatus,
+)
 from app.application.events import append_event
+from app.application.template_inspections import create_template_inspections
 from app.infrastructure.db.models.artifact import Artifact, ResultGroup
 from app.infrastructure.db.models.event import ExecutionEvent
 from app.infrastructure.db.models.idempotency import IdempotencyKey
-from app.infrastructure.db.models.task import (
-    Clarification,
-    Message,
-    Task,
-    TaskTurn,
-)
+from app.infrastructure.db.models.job import Job, JobDependency, JobInput
+from app.infrastructure.db.models.task import Clarification, Message, Task, TaskTurn
 from app.infrastructure.db.models.upload import Upload, UploadedFile
 from app.infrastructure.db.time import as_utc
 from app.infrastructure.paths import resolve_relative_path
@@ -202,6 +209,14 @@ class TaskService:
                 created_at=now,
             )
             self._session.add_all([message, *uploaded_files])
+            create_template_inspections(
+                self._session,
+                task_id=str(task_id),
+                turn_id=str(turn_id),
+                workspace_root=self._settings.data_dir,
+                uploaded_files=uploaded_files,
+                created_at=now,
+            )
             if idempotency_key is not None:
                 self._session.add(
                     self._idempotency_record(
@@ -568,6 +583,106 @@ class TaskService:
             )
             for artifact in artifacts
         ]
+        jobs = self._session.scalars(
+            select(Job)
+            .where(
+                Job.task_id == str(task_id),
+                Job.turn_id == task.current_turn_id,
+            )
+            .order_by(Job.plan_index.asc(), Job.created_at.asc(), Job.id.asc()),
+        ).all()
+        job_ids = [job.id for job in jobs]
+        dependencies_by_job: dict[str, list[str]] = {}
+        inputs_by_job: dict[str, list[JobInput]] = {}
+        if job_ids:
+            dependencies = self._session.scalars(
+                select(JobDependency)
+                .where(JobDependency.job_id.in_(job_ids))
+                .order_by(
+                    JobDependency.job_id.asc(),
+                    JobDependency.created_at.asc(),
+                ),
+            ).all()
+            for dependency in dependencies:
+                dependencies_by_job.setdefault(dependency.job_id, []).append(
+                    dependency.depends_on_job_id,
+                )
+            inputs = self._session.scalars(
+                select(JobInput)
+                .where(JobInput.job_id.in_(job_ids))
+                .order_by(JobInput.job_id.asc(), JobInput.ordinal.asc()),
+            ).all()
+            for job_input in inputs:
+                inputs_by_job.setdefault(job_input.job_id, []).append(job_input)
+
+        group_artifact_ids = {
+            group.id: self._group_artifact_ids(group, artifacts)
+            for group in result_groups
+        }
+        job_summaries = [
+            JobSummary(
+                job_id=UUID(job.id),
+                job_type=JobType(job.job_type),
+                goal=job.goal,
+                status=JobStatus(job.status),
+                depends_on=[
+                    UUID(dependency_id)
+                    for dependency_id in dependencies_by_job.get(job.id, [])
+                ],
+                input_refs=[
+                    JobInputRef(
+                        kind=(
+                            "upload"
+                            if job_input.input_kind == "upload"
+                            else "artifact"
+                        ),
+                        id=UUID(job_input.input_id),
+                        role=FileRole(job_input.role),
+                        ordinal=job_input.ordinal,
+                    )
+                    for job_input in inputs_by_job.get(job.id, [])
+                ],
+                target_format=(
+                    SupportedFormat(job.target_format)
+                    if job.target_format is not None
+                    else None
+                ),
+                dependency_state=DependencyState(job.dependency_state),
+                result_artifact_id=(
+                    UUID(job.result_artifact_id)
+                    if job.result_artifact_id is not None
+                    else None
+                ),
+                result_group_id=(
+                    UUID(job.result_group_id)
+                    if job.result_group_id is not None
+                    else None
+                ),
+                result_artifact_ids=[
+                    UUID(artifact_id)
+                    for artifact_id in (
+                        group_artifact_ids.get(job.result_group_id, [])
+                        if job.result_group_id is not None
+                        else []
+                    )
+                ],
+                warnings=[
+                    str(warning)
+                    for warning in cast(
+                        list[object],
+                        job.warning_codes_json,
+                    )
+                ],
+                blocked_reason=(
+                    str(job.error_json.get("message"))
+                    if job.status == JobStatus.BLOCKED.value
+                    and job.error_json is not None
+                    and job.error_json.get("message") is not None
+                    else None
+                ),
+            )
+            for job in jobs
+        ]
         return TaskDetail(
             task_id=UUID(task.id),
             title=task.title,
@@ -599,6 +714,7 @@ class TaskService:
                 )
                 for message in messages
             ],
+            jobs=job_summaries,
             uploaded_files=[
                 UploadedFileSummary(
                     file_id=UUID(uploaded.id),

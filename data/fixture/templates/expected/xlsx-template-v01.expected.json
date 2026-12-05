@@ -1,0 +1,26 @@
+{
+  "template": "xlsx-template-v01.xlsx",
+  "format": "xlsx",
+  "renderData": "template-data.json",
+  "note": "行级重复块按数据条数展开，表头与合计行保留；单元格图片锚定在 D1。",
+  "assertions": {
+    "sheet_names": [
+      "Report"
+    ],
+    "sheet": "Report",
+    "max_row": 6,
+    "max_column": 3,
+    "cells": {
+      "A1": "客户：北京顺鑫",
+      "A2": "华东",
+      "B2": 12.4,
+      "A3": "华南",
+      "B3": 9.8,
+      "A4": "华北",
+      "B4": 6.1,
+      "A6": "合计",
+      "B6": 28.3
+    },
+    "images": 1
+  }
+}

@@ -37,7 +37,12 @@ _MAX_XLSX_CELLS = 50_000
 _RELATIONSHIP_NS = 'http://schemas.openxmlformats.org/package/2006/relationships'
 
 
-def inspect_template(path: str | Path, workspace_root: str | Path) -> TemplateManifest:
+def inspect_template(
+    path: str | Path,
+    workspace_root: str | Path,
+    *,
+    template_format: SupportedFormat | None = None,
+) -> TemplateManifest:
     root = Path(workspace_root)
     candidate = Path(path)
     if not candidate.is_absolute():
@@ -48,21 +53,21 @@ def inspect_template(path: str | Path, workspace_root: str | Path) -> TemplateMa
         raise ValueError('template path is outside workspace') from exc
     if not source.is_file():
         raise FileNotFoundError(source)
-    template_format = _format_from_path(source)
-    if template_format not in _TEMPLATE_FORMATS:
-        raise ValueError(f'unsupported template format: {template_format.value}')
+    resolved_format = template_format or _format_from_path(source)
+    if resolved_format not in _TEMPLATE_FORMATS:
+        raise ValueError(f'unsupported template format: {resolved_format.value}')
 
     hash_before = _sha256(source)
-    if template_format is SupportedFormat.DOCX:
+    if resolved_format is SupportedFormat.DOCX:
         markers, issues = _scan_docx(source)
-    elif template_format is SupportedFormat.XLSX:
+    elif resolved_format is SupportedFormat.XLSX:
         markers, issues = _scan_xlsx(source)
     else:
         markers, issues = _scan_pptx(source)
     relationships = _read_external_relationships(source)
     if _sha256(source) != hash_before:
         raise RuntimeError('template changed during inspection')
-    return _finalize_manifest(template_format, hash_before, markers, issues, relationships)
+    return _finalize_manifest(resolved_format, hash_before, markers, issues, relationships)
 
 
 def _scan_text_markers(
@@ -254,34 +259,35 @@ def _scan_docx_paragraph(
 
 
 def _scan_xlsx(path: Path) -> tuple[list[TemplateMarker], list[TemplateSyntaxIssue]]:
-    workbook = load_workbook(path, data_only=False, read_only=True)
     markers: list[TemplateMarker] = []
     issues: list[TemplateSyntaxIssue] = []
     cell_count = 0
-    try:
-        for worksheet in workbook.worksheets:
-            for row in worksheet.iter_rows():
-                for cell in row:
-                    cell_count += 1
-                    if cell_count > _MAX_XLSX_CELLS:
-                        raise ValueError('XLSX template exceeds the inspection cell limit')
-                    value = cell.value
-                    if not isinstance(value, str) or '{{' not in value:
-                        continue
-                    found, problems = _scan_text_markers(
-                        value,
-                        base_locator=TemplateLocator(
-                            part='worksheet',
-                            sheet_name=worksheet.title,
-                            row_number=cell.row,
-                            column_number=cell.column,
-                        ),
-                        unit='worksheet_row',
-                    )
-                    markers.extend(found)
-                    issues.extend(problems)
-    finally:
-        workbook.close()
+    with path.open('rb') as source:
+        workbook = load_workbook(source, data_only=False, read_only=True)
+        try:
+            for worksheet in workbook.worksheets:
+                for row in worksheet.iter_rows():
+                    for cell in row:
+                        cell_count += 1
+                        if cell_count > _MAX_XLSX_CELLS:
+                            raise ValueError('XLSX template exceeds the inspection cell limit')
+                        value = cell.value
+                        if not isinstance(value, str) or '{{' not in value:
+                            continue
+                        found, problems = _scan_text_markers(
+                            value,
+                            base_locator=TemplateLocator(
+                                part='worksheet',
+                                sheet_name=worksheet.title,
+                                row_number=cell.row,
+                                column_number=cell.column,
+                            ),
+                            unit='worksheet_row',
+                        )
+                        markers.extend(found)
+                        issues.extend(problems)
+        finally:
+            workbook.close()
     _apply_row_unit_bounds(markers)
     return markers, issues
 

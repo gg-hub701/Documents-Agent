@@ -3,6 +3,7 @@ import {
   EXECUTION_EVENT_TYPES,
   type CreateTaskRequest, type CreateTurnRequest, type CursorPage,
   type ErrorResponse, type ExecutionEvent, type TaskDetail, type TaskSummary,
+  type TemplateInspectionDetail,
   type UploadRecord,
 } from './types';
 
@@ -60,6 +61,15 @@ export function createTurn(taskId: string, body: CreateTurnRequest, idempotencyK
 
 export function getTaskDetail(taskId: string): Promise<TaskDetail> {
   return request<TaskDetail>(ROUTES.task(taskId));
+}
+
+export function getTemplateInspection(
+  taskId: string,
+  inspectionId: string,
+): Promise<TemplateInspectionDetail> {
+  return request<TemplateInspectionDetail>(
+    ROUTES.templateInspection(taskId, inspectionId),
+  );
 }
 
 export function listTasks(cursor?: string): Promise<CursorPage<TaskSummary>> {
