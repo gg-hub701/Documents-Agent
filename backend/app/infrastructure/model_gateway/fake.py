@@ -219,3 +219,16 @@ class FakeModelGateway:
             image_hashes=image_hashes,
         )
         return await self._respond(call, output_schema)
+
+    async def report(
+        self,
+        context: Mapping[str, JsonValue],
+        output_schema: type[SchemaT],
+    ) -> SchemaT:
+        call = FakeModelCall(
+            operation=ModelOperation.REPORT,
+            output_schema=output_schema.__name__,
+            input_sha256=_digest({"context": context}),
+            context_keys=tuple(sorted(context)),
+        )
+        return await self._respond(call, output_schema)

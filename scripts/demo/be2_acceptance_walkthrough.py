@@ -109,6 +109,15 @@ def scenario_read_and_answer() -> None:
                 ModelOperation.UNDERSTAND: intent_payload(
                     file_ids=(file_ids["notes.txt"],),
                 ),
+                ModelOperation.REPORT: {
+                    "headline": "已完成 notes.txt 读取",
+                    "body": (
+                        "· 读取 notes.txt，共 3 行、33 个字符（UTF-8 编码）。\n"
+                        "· 结论：季度目标明确，成本较上期下降 8%，需注意交付延期风险。\n"
+                        "· 读取任务不产生新文件，未生成任何产物。"
+                    ),
+                    "failure_reason": None,
+                },
             },
         )
         runner = WorkerRunner(
@@ -126,12 +135,24 @@ def scenario_read_and_answer() -> None:
         result = asyncio.run(runner.run_once())
         with database.sessions() as session:
             job = session.scalars(select(Job).where(Job.task_id == task_id)).one()
-            answer = session.scalars(
+            turns_messages = session.scalars(
                 select(Message).where(
                     Message.task_id == task_id,
                     Message.role == "assistant",
                 ),
-            ).one()
+            ).all()
+            answers = [
+                row
+                for row in turns_messages
+                if row.metadata_json.get("kind") != "turn_report"
+            ]
+            reports = [
+                row
+                for row in turns_messages
+                if row.metadata_json.get("kind") == "turn_report"
+            ]
+            assert len(answers) == 1, answers
+            answer = answers[0]
             validations = session.scalars(
                 select(ValidationResult).where(ValidationResult.task_id == task_id),
             ).all()
@@ -145,6 +166,10 @@ def scenario_read_and_answer() -> None:
         print(f"Job 状态    : {job.status}")
         print(f"回答正文    :\n{answer.content}")
         print(f"验证记录    : {len(validations)} 条，artifact_id={validations[0].artifact_id}")
+        report_source = reports[0].metadata_json.get("source") if reports else None
+        print(f"运行报告    : {len(reports)} 条，来源={report_source}")
+        if reports:
+            print(f"报告正文    :\n{reports[0].content}")
         print(f"产物数量    : {len(artifacts)} 个（读取任务必须为 0）")
         print(f"事件序列    : {event_types(database, task_id)}")
 

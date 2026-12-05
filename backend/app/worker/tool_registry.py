@@ -2,9 +2,9 @@
 
 The registry is the only place that maps a tool name plus an input format to a
 handler, so later tasks never re-derive that relationship inside executors.
-Contracts here are immutable: handlers receive a ``ToolContext`` and return a
-``ToolResult`` that the runner can project onto job outcomes without touching
-absolute filesystem paths.
+Contracts here are top-level immutable: handlers receive a ``ToolContext`` and
+return a ``ToolResult`` that the runner can project onto job outcomes without
+touching absolute filesystem paths.
 """
 
 from __future__ import annotations
@@ -108,11 +108,18 @@ class ToolRegistry:
         formats: Iterable[SupportedFormat],
         handler: ToolHandler,
     ) -> None:
-        self._entries.append(
-            _Registration(name, frozenset(formats), handler),
-        )
+        resolved_formats = frozenset(formats)
+        for entry in self._entries:
+            if entry.name == name and entry.formats & resolved_formats:
+                raise ValueError("duplicate tool registration")
+        self._entries.append(_Registration(name, resolved_formats, handler))
 
     def register_metadata(self, name: str) -> None:
+        if any(
+            entry.name == name and not entry.formats
+            for entry in self._entries
+        ):
+            raise ValueError("duplicate tool registration")
         self._entries.append(_Registration(name, frozenset(), None))
 
     def resolve(

@@ -121,22 +121,25 @@ class ArtifactPublisher:
                         ),
                     )
             else:
+                if existing.content_hash != snapshot.content_hash:
+                    raise ValueError("existing snapshot hash does not match source")
                 snapshot_id = existing.id
 
-            session.add(
-                Message(
-                    task_id=context.request.task_id,
-                    turn_id=context.request.turn_id,
-                    role="assistant",
-                    content=result.message,
-                    metadata_json={
-                        "kind": "office_read_answer",
-                        "snapshot_id": snapshot_id,
-                        **result.evidence,
-                    },
-                    created_at=now,
-                ),
-            )
+            if existing is None:
+                session.add(
+                    Message(
+                        task_id=context.request.task_id,
+                        turn_id=context.request.turn_id,
+                        role="assistant",
+                        content=result.message,
+                        metadata_json={
+                            "kind": "document_read_answer",
+                            "snapshot_id": snapshot_id,
+                            **result.evidence,
+                        },
+                        created_at=now,
+                    ),
+                )
             report = ValidationReport(
                 checks=(
                     ValidationCheck(
@@ -233,6 +236,9 @@ class ArtifactPublisher:
             os.replace(output, destination)
             try:
                 content = destination.read_bytes()
+                file_name = _metadata_output_label(context, result.summary)
+                if not file_name.lower().endswith(f".{output_format.value}"):
+                    file_name = f"{file_name}.{output_format.value}"
                 row = Artifact(
                     id=artifact_id,
                     task_id=context.request.task_id,
@@ -246,10 +252,7 @@ class ArtifactPublisher:
                     state="published",
                     is_latest_working=False,
                     metadata_json={
-                        "file_name": _safe_file_name(
-                            context.request.artifact_slot
-                            or f"result.{output_format.value}",
-                        ),
+                        "file_name": _safe_file_name(file_name),
                         "source_input_ids": [item.id for item in context.inputs],
                         "source_sha256": context.inputs[0].sha256,
                         "tool_name": context.tool_name,

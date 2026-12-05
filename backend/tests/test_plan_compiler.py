@@ -99,21 +99,40 @@ def test_edit_intent_produces_one_delivery_job_with_a_slot() -> None:
     assert job.operation.tool == "document.edit"
 
 
-def test_xlsx_edit_recalculation_goal_compiles_recalculate_argument() -> None:
+def test_xlsx_edit_recalculation_operation_compiles_recalculate_argument() -> None:
     workbook = profile(name="budget.xlsx", file_format="xlsx")
+    payload = intent_payload(
+        file_ids=(workbook.file_id,),
+        task_kinds=("edit",),
+        goal="清理表格",
+        outputs=[{"label": "recalculated.xlsx", "format": "xlsx"}],
+    )
+    payload["required_operations"] = ["excel.recalculate"]
     plan = _compile(
-        intent_payload(
-            file_ids=(workbook.file_id,),
-            task_kinds=("edit",),
-            goal="重算公式并清理表格",
-            outputs=[{"label": "recalculated.xlsx", "format": "xlsx"}],
-        ),
+        payload,
         _roles(workbook),
         (workbook,),
     )
 
     job = plan.dag.by_id()["edit-1"]
     assert job.operation.arguments["recalculate"] is True
+
+
+def test_xlsx_edit_does_not_infer_recalculation_from_negated_goal() -> None:
+    workbook = profile(name="budget.xlsx", file_format="xlsx")
+    plan = _compile(
+        intent_payload(
+            file_ids=(workbook.file_id,),
+            task_kinds=("edit",),
+            goal="不要重算公式，只清理空白",
+            outputs=[{"label": "cleaned.xlsx", "format": "xlsx"}],
+        ),
+        _roles(workbook),
+        (workbook,),
+    )
+
+    job = plan.dag.by_id()["edit-1"]
+    assert "recalculate" not in job.operation.arguments
 
 
 def test_conversion_targets_from_upload_need_no_predecessor() -> None:

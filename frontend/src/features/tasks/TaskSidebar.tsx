@@ -20,7 +20,6 @@ import {
   formatTaskUpdatedAt,
   matchesTaskFilter,
 } from './taskFilters';
-import { TaskStatusLabel } from './taskStatus';
 import './tasks.css';
 
 const FILTER_OPTIONS: { label: string; value: TaskFilter }[] = [
@@ -50,7 +49,6 @@ function TaskListItem({
       >
         <span className="task-list__title">{task.title}</span>
         <span className="task-list__meta">
-          <TaskStatusLabel status={task.status} />
           <time dateTime={task.updated_at}>
             {formatTaskUpdatedAt(task.updated_at)}
           </time>

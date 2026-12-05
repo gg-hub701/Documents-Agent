@@ -58,9 +58,18 @@ def _edit_context(
         "goal": context.request.goal,
         "format": source.format.value,
         "original_name": source.original_name,
+        "output_label": _execution_output_label(context),
         "constraints": constraints,
         "snapshot": snapshot.model_dump(mode="json"),
     }
+
+
+def _execution_output_label(context: ToolContext) -> str | None:
+    arguments = context.request.execution_spec.get("arguments")
+    if not isinstance(arguments, dict):
+        return None
+    value = cast("dict[str, object]", arguments).get("output_label")
+    return value if isinstance(value, str) and value.strip() else None
 
 
 def _apply_plan(
@@ -165,13 +174,19 @@ class OfficeEditHandler:
                 exc.code,
                 _DOCUMENT_EDIT_FAILED_MESSAGE,
             )
+        plan_json = plan.model_dump(mode="json")
+        audit = edit_plan_audit(plan_json)
         if isinstance(plan, PowerPointEditPlan) and any(
             operation.operation == "add_picture" or operation.image_path
             for operation in plan.operations
         ):
-            return ToolResult.failed(
-                "EDIT_OPERATION_UNSUPPORTED",
-                "本批不支持 PowerPoint 图片编辑",
+            return ToolResult(
+                status="failed",
+                summary="本批不支持 PowerPoint 图片编辑",
+                error_code="EDIT_OPERATION_UNSUPPORTED",
+                error_message="本批不支持 PowerPoint 图片编辑",
+                plan_json=plan_json,
+                evidence={"plan_sha256": audit["plan_sha256"]},
             )
         output = context.staged_dir / f"result.{source.format.value}"
         try:
@@ -183,12 +198,14 @@ class OfficeEditHandler:
                 output,
             )
         except DocumentToolError as exc:
-            return ToolResult.failed(
-                exc.code,
-                _DOCUMENT_EDIT_FAILED_MESSAGE,
+            return ToolResult(
+                status="failed",
+                summary=_DOCUMENT_EDIT_FAILED_MESSAGE,
+                error_code=exc.code,
+                error_message=_DOCUMENT_EDIT_FAILED_MESSAGE,
+                plan_json=plan_json,
+                evidence={"plan_sha256": audit["plan_sha256"]},
             )
-        plan_json = plan.model_dump(mode="json")
-        audit = edit_plan_audit(plan_json)
         return ToolResult(
             status="warning" if warnings or snapshot.warnings else "succeeded",
             summary=f"已生成 {source.original_name} 的编辑副本",

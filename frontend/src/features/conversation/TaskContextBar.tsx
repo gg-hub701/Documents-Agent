@@ -143,7 +143,6 @@ export function TaskContextBar({
     model.blockedJobs > 0 ? `${model.blockedJobs} 个阻塞` : null,
     model.failedJobs > 0 ? `${model.failedJobs} 个失败` : null,
     model.interruptedJobs > 0 ? `${model.interruptedJobs} 个中断` : null,
-    model.warningJobs > 0 ? `${model.warningJobs} 个警告步骤` : null,
   ].filter((part): part is string => part !== null);
 
   return (
@@ -202,7 +201,7 @@ export function TaskContextBar({
               {model.workingCopy.download.warnings.length > 0 ? (
                 <ul
                   className="task-context-bar__download-warnings"
-                  aria-label="下载警告"
+                  aria-label="下载说明"
                 >
                   {model.workingCopy.download.warnings.map((warning) => (
                     <li key={warning}>{warning}</li>

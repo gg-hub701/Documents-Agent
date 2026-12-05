@@ -254,7 +254,7 @@ describe('JobDagTimeline', () => {
     expect(within(node).getByText('修复 2 轮')).toBeTruthy();
     expect(within(node).getByText(/等待前驱自/)).toBeTruthy();
     expect(within(node).getByText('字体回退')).toBeTruthy();
-    expect(within(node).getByText(/警告于/)).toBeTruthy();
+    expect(within(node).getByText(/提示于/)).toBeTruthy();
     expect(within(node).getByText('读取文档')).toBeTruthy();
     expect(within(node).getByText(/120 ms/)).toBeTruthy();
   });

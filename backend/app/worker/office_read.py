@@ -1,4 +1,4 @@
-"""Office read handler for the Worker tool layer (DOCX, XLSX, PPTX).
+"""Document read handler for the Worker tool layer (DOCX, XLSX, PPTX, PDF).
 
 The handler turns exactly one frozen Office input into a path-free
 ``DocumentSnapshot`` plus a model-visible summary that carries stable content
@@ -16,6 +16,7 @@ from pathlib import Path
 
 from app.api.schemas.uploads import SupportedFormat
 from app.documents.excel.reader import read_excel_snapshot
+from app.documents.pdf.reader import read_pdf_snapshot
 from app.documents.ppt.reader import read_powerpoint_snapshot
 from app.documents.snapshot import (
     DocumentBlock,
@@ -26,6 +27,8 @@ from app.documents.word.reader import read_word_snapshot
 from app.worker.tool_registry import ToolContext, ToolResult
 
 _READ_FAILURE_FALLBACK = "Office 文件读取失败"
+MAX_SUMMARY_CHARS = 1_500
+MAX_BLOCK_TEXT_CHARS = 1_200
 
 _WINDOWS_PATH = re.compile(r"[A-Za-z]:[\\/][^\s\"'<>|]*")
 _POSIX_PATH = re.compile(r"(?<![A-Za-z0-9])/(?:[A-Za-z0-9_.\-]+/)+[A-Za-z0-9_.\-]+")
@@ -34,11 +37,12 @@ _DEFAULT_READERS: dict[SupportedFormat, Callable[[str], DocumentSnapshot]] = {
     SupportedFormat.DOCX: read_word_snapshot,
     SupportedFormat.XLSX: read_excel_snapshot,
     SupportedFormat.PPTX: read_powerpoint_snapshot,
+    SupportedFormat.PDF: read_pdf_snapshot,
 }
 
 
 class OfficeReadHandler:
-    """Read a single Office file into a snapshot with locatable content."""
+    """Read a single document into a snapshot with locatable content."""
 
     def __init__(
         self,
@@ -78,12 +82,18 @@ class OfficeReadHandler:
                 "source_id": source.id,
             },
         )
-        message, citations = _summarize_snapshot(source.original_name, snapshot)
+        display_name = _display_name(source.original_name)
+        message, citations, truncated = _summarize_snapshot(
+            display_name,
+            snapshot,
+        )
         warnings = tuple(snapshot.warnings)
         if not citations:
             warnings = (*warnings, "EMPTY_DOCUMENT")
+        if truncated:
+            warnings = (*warnings, "SUMMARY_TRUNCATED")
         status = "warning" if warnings else "succeeded"
-        summary = f"已读取 {source.original_name}，包含 {len(snapshot.blocks)} 个可定位内容块"
+        summary = f"已读取 {display_name}，包含 {len(snapshot.blocks)} 个可定位内容块"
         return ToolResult(
             status=status,
             summary=summary,
@@ -120,15 +130,25 @@ def _safe_failure_detail(message: str, secrets: set[str]) -> str | None:
         return None
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
     cleaned = cleaned.strip(" :;,()[]{}'\"")
-    if not cleaned or any(secret in cleaned for secret in secrets):
+    if (
+        not cleaned
+        or any(secret in cleaned for secret in secrets)
+        or "\\" in cleaned
+        or "/" in cleaned
+    ):
         return None
     return cleaned
+
+
+def _display_name(value: str) -> str:
+    name = value.replace("\\", "/").rsplit("/", 1)[-1].strip()
+    return name or "document"
 
 
 def _summarize_snapshot(
     file_name: str,
     snapshot: DocumentSnapshot,
-) -> tuple[str, list[dict[str, str]]]:
+) -> tuple[str, list[dict[str, str]], bool]:
     selected = [
         block
         for block in snapshot.blocks
@@ -140,9 +160,12 @@ def _summarize_snapshot(
         selected = selected[:8]
     elif snapshot.format == "pptx":
         selected = selected[:6]
+    elif snapshot.format == "pdf":
+        selected = selected[:8]
     citations: list[dict[str, str]] = []
     seen_labels: set[str] = set()
     seen_text: set[tuple[str, str]] = set()
+    truncated = False
     lines = [f"《{file_name}》读取结果"]
     for block in selected:
         label = _locator_label(block)
@@ -151,7 +174,11 @@ def _summarize_snapshot(
             continue
         seen_text.add(key)
         seen_labels.add(label)
-        lines.append(f"[{file_name} {label}]\n{block.text}")
+        text = block.text
+        if len(text) > MAX_BLOCK_TEXT_CHARS:
+            text = text[:MAX_BLOCK_TEXT_CHARS] + "\n[内容已截断]"
+            truncated = True
+        lines.append(f"[{file_name} {label}]\n{text}")
         citations.append(
             {
                 "file_name": file_name,
@@ -160,8 +187,12 @@ def _summarize_snapshot(
             },
         )
     if snapshot.warnings:
-        lines.append("警告：" + "、".join(snapshot.warnings))
-    return "\n\n".join(lines), citations
+        lines.append("提示：" + "、".join(snapshot.warnings))
+    message = "\n\n".join(lines)
+    if len(message) > MAX_SUMMARY_CHARS:
+        message = message[:MAX_SUMMARY_CHARS] + "\n\n[内容已截断]"
+        truncated = True
+    return message, citations, truncated
 
 
 def _locator_label(block: DocumentBlock) -> str | None:
@@ -186,4 +217,11 @@ def _locator_label(block: DocumentBlock) -> str | None:
         if block.kind == "notes":
             return f"slide:{locator['slide_number']}:notes"
         return f"slide:{locator['slide_number']}:summary"
+    if isinstance(locator.get("page_number"), int):
+        suffix = (
+            f":block:{locator['reading_order']}"
+            if isinstance(locator.get("reading_order"), int)
+            else ""
+        )
+        return f"page:{locator['page_number']}{suffix}"
     return None

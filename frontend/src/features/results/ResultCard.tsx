@@ -61,7 +61,7 @@ export function ResultCard({ view, active, onPreview }: ResultCardProps) {
       <LineageChain view={view} onPreviewNode={onPreview} compact />
 
       {view.warnings.length > 0 ? (
-        <ul className="result-warnings" aria-label="结果警告">
+        <ul className="result-warnings" aria-label="结果提示">
           {view.warnings.map((warning) => (
             <li key={warning}>{warning}</li>
           ))}

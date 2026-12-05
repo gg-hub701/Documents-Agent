@@ -7,6 +7,7 @@
  * - 警告来自 Job.warnings、产物状态与事件摘要，下载按钮附近必须持续可见。
  */
 
+import { withoutWarningWording } from '../../lib/text/neutralize';
 import type {
   ArtifactState,
   ArtifactSummary,
@@ -269,7 +270,7 @@ function buildJobView(
     jobType: job.job_type,
     status: job.status,
     goal: job.goal,
-    warnings: [...(job.warnings ?? [])],
+    warnings: (job.warnings ?? []).map(withoutWarningWording),
     blockedReason: job.blocked_reason ?? null,
     deliveryState: jobDeliveryState(job, hasDeliverable),
     hasDeliverable,
@@ -285,7 +286,7 @@ function readValidationEntries(detail: TaskDetail): ValidationEntry[] {
     .filter((event) => event.type === 'validation.finished')
     .map((event) => ({
       eventId: event.event_id,
-      message: event.message,
+      message: withoutWarningWording(event.message),
       severity: event.severity,
       createdAt: event.created_at,
     }));
