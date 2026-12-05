@@ -44,7 +44,7 @@
 | 完成 | T16 | FE3 | 建立 SSE 客户端、事件去重、缓存更新和详情恢复 | T04、T05、T15 | SSE 重连去重、全局事件 ID 处理、Query 缓存更新、终态刷新和恢复退避已完成；独立审查通过 |
 | 完成 | T17 | BE2 | 实现 intake、understand、文件角色和 Intent 校验 | T10、T13 | PR #15 已合并；intake、understand、文件角色和 Intent 校验已纳入主线 |
 | 完成 | T18 | BE2 | 实现最小 Plan Compiler 与 DAG 校验 | T17、T04 | PR #15 已合并；最小 Plan Compiler 与 DAG 校验已纳入主线 |
-| 完成 | T19 | BE2 | 实现 Worker 原子领取、租约、心跳和恢复 | T03、T13、T18 | PR #15 已合并；执行器接入留待 T21 |
+| 完成 | T19 | BE2 | 实现 Worker 原子领取、租约、心跳和恢复 | T03、T13、T18 | PR #15 已合并；DOCX/XLSX/PPTX Worker 读取与编辑已接入 CompositeJobExecutor；读取持久化 DocumentSnapshot，编辑经模型 Plan 校验后发布 validated Artifact。 |
 | 完成 | T20 | BE4 | 实现文本解码、TXT/MD 定位和 CSV 方言解析 | T06 | 已实现严格编码判定、稳定文本定位、CSV 方言与多行字段解析 |
 | 完成 | T21 | BE2 | 打通单个 TXT/CSV/MD 读取 Job | T15、T17、T18、T19、T20 | PR #26 已合并；读取执行器、来源定位回答与端到端测试已纳入主线 |
 | 完成 | T22 | BE3 | 实现电子 PDF 文本、页码、坐标和阅读顺序提取 | T06 | 已实现页码、坐标、阅读顺序、200 页限制、源哈希校验和 PNG 页渲染 |
@@ -56,13 +56,13 @@
 
 | 状态 | ID | 负责人 | 任务 | 前置 | 跟踪说明 |
 |---|---|---|---|---|---|
-| 完成 | T30 | BE3 | 实现 DOCX 读取、定位和内容哈希快照 | T08、T22 | 已实现正文、表格、样式、页眉页脚、TOC 定位和复杂对象告警 |
-| 完成 | T31 | BE3 | 实现 `word.edit` 与 `word.format` 的 P0 操作 | T30 | 已实现文字、表格、页眉页脚、字体、对齐、行距、页边距和字段更新 |
+| 完成 | T30 | BE3 | 实现 DOCX 读取、定位和内容哈希快照 | T08、T22 | 已实现正文、表格、样式、页眉页脚、TOC 定位和复杂对象告警；DOCX/XLSX/PPTX Worker 读取与编辑已接入 CompositeJobExecutor；读取持久化 DocumentSnapshot，编辑经模型 Plan 校验后发布 validated Artifact。 |
+| 完成 | T31 | BE3 | 实现 `word.edit` 与 `word.format` 的 P0 操作 | T30 | 已实现文字、表格、页眉页脚、字体、对齐、行距、页边距和字段更新；DOCX/XLSX/PPTX Worker 读取与编辑已接入 CompositeJobExecutor；读取持久化 DocumentSnapshot，编辑经模型 Plan 校验后发布 validated Artifact。 |
 | 完成 | T32 | BE3 | 实现 Office COM Gate、DOCX 渲染和页面图 | T08、T30 | 已实现单实例 COM Gate、超时进程树清理、Word/Excel/PPT 转 PDF |
-| 完成 | T33 | BE3 | 实现 XLSX 读取、区域定位和关键关系提取 | T30 | 已实现工作表/单元格/公式缓存/图表关系读取和 10 万行限制 |
-| 完成 | T34 | BE3 | 实现 Excel 重算、复查和基础转换 | T33 | 已实现清洗、去重、筛选、排序、汇总、图表、重算与断言复查 |
-| 完成 | T35 | BE3 | 实现 PPTX 读取、定位和页面渲染 | T32、T33 | 已实现幻灯片、形状、表格、备注定位、SmartArt/动画告警和 Office 渲染 |
-| 完成 | T36 | BE3 | 实现 PPT 编辑、布局和 P0 操作 | T35 | 已实现文字、图片、备注、形状、增删/重排、主题和对齐 |
+| 完成 | T33 | BE3 | 实现 XLSX 读取、区域定位和关键关系提取 | T30 | 已实现工作表/单元格/公式缓存/图表关系读取和 10 万行限制；DOCX/XLSX/PPTX Worker 读取与编辑已接入 CompositeJobExecutor；读取持久化 DocumentSnapshot，编辑经模型 Plan 校验后发布 validated Artifact。 |
+| 完成 | T34 | BE3 | 实现 Excel 重算、复查和基础转换 | T33 | 已实现清洗、去重、筛选、排序、汇总、图表、重算与断言复查；DOCX/XLSX/PPTX Worker 读取与编辑已接入 CompositeJobExecutor；读取持久化 DocumentSnapshot，编辑经模型 Plan 校验后发布 validated Artifact。 |
+| 完成 | T35 | BE3 | 实现 PPTX 读取、定位和页面渲染 | T32、T33 | 已实现幻灯片、形状、表格、备注定位、SmartArt/动画告警和 Office 渲染；DOCX/XLSX/PPTX Worker 读取与编辑已接入 CompositeJobExecutor；读取持久化 DocumentSnapshot，编辑经模型 Plan 校验后发布 validated Artifact。 |
+| 完成 | T36 | BE3 | 实现 PPT 编辑、布局和 P0 操作 | T35 | 已实现文字、图片、备注、形状、增删/重排、主题和对齐；DOCX/XLSX/PPTX Worker 读取与编辑已接入 CompositeJobExecutor；读取持久化 DocumentSnapshot，编辑经模型 Plan 校验后发布 validated Artifact。 |
 | 完成 | T37 | BE4 | 实现 Markdown AST 读取、块编辑和 TXT 改写 | T20 | 已实现块级定位与替换、安全 HTML、TXT 改写及 UTF-8 输出 |
 | 完成 | T38 | BE4 | 实现 CSV 清洗、转换和公式注入防护 | T20 | 已实现清洗、去重、筛选、排序、分组汇总、公式转义和新文件输出 |
 | 完成 | T39 | BE4 | 实现图片探测、受限解码和缩略图基础能力 | T06 | 已实现隔离子进程解码、格式/帧/像素/边长限制、EXIF、Alpha 和缩略图 |
@@ -89,7 +89,7 @@
 | 完成 | T57 | BE2 | 实现 GenerationSpec 校验和从零生成计划 | T17、T18 | PR #26 已合并；已解锁 BE4 的 T58/T60 |
 | 完成 | T58 | BE4 | 实现各格式专用 Builder | T57、T51、T52 | 已实现 DOCX/XLSX/PPTX/MD/TXT/CSV 构建、重开、图片嵌入和公式安全 |
 | 完成 | T59 | BE2 | 实现完整 Job DAG Scheduler | T18、T19、T57 | PR #39 已合入主线；执行期输入冻结、前驱产物阻塞、警告传播和重试守卫已启用 |
-| 完成 | T60 | BE4 | 实现验证器接口和 P0 验证流水线 | T50、T54、T57、T59 | 已实现文件重开、格式验证、聚合优先级及 `validation_results` 逐项持久化 |
+| 完成 | T60 | BE4 | 实现验证器接口和 P0 验证流水线 | T50、T54、T57、T59 | 已实现文件重开、格式验证、聚合优先级及 `validation_results` 逐项持久化；DOCX/XLSX/PPTX Worker 读取与编辑已接入 CompositeJobExecutor；读取持久化 DocumentSnapshot，编辑经模型 Plan 校验后发布 validated Artifact。 |
 | **待开始** | T61 | BE2 | 实现修复循环、预算和任务硬超时 | T59、T60 | T59、T60 已完成，可开始 |
 | 阻塞 | T62 | BE2 | 实现真实模型适配、结构化校验和重试 | T60、T61 | PR #18 已合并 OpenAI 兼容适配层和集成测试；T60 已完成，仍等待 T61 |
 | 完成 | T63 | BE1 | 补齐 DAG、澄清、警告、阻塞和结束事件 | T15、T59 | 事件时间线、恢复事件和契约验证已完成，等待评审 |
