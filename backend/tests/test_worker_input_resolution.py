@@ -76,7 +76,9 @@ def _published_artifact(
     body: bytes,
     state: str = "published",
     file_name: str | None = "outline.docx",
+    file_format: str = "docx",
 ) -> Path:
+    relative_path = f"tasks/{task_id}/artifacts/{artifact_id}.{file_format}"
     with database.sessions() as session:
         session.add(
             Artifact(
@@ -84,8 +86,8 @@ def _published_artifact(
                 task_id=task_id,
                 turn_id=turn_id,
                 kind="result",
-                format="docx",
-                relative_path=f"tasks/{task_id}/artifacts/{artifact_id}.docx",
+                format=file_format,
+                relative_path=relative_path,
                 sha256=hashlib.sha256(body).hexdigest(),
                 size_bytes=len(body),
                 state=state,
@@ -95,7 +97,7 @@ def _published_artifact(
             ),
         )
         session.commit()
-    path = database.settings.data_dir / f"tasks/{task_id}/artifacts/{artifact_id}.docx"
+    path = database.settings.data_dir / relative_path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(body)
     return path
@@ -384,21 +386,80 @@ def test_resolver_keeps_multiple_inputs_in_frozen_order(tmp_path: Path) -> None:
     assert [entry.path for entry in resolved] == [first_path, second_path]
 
 
-def test_resolver_computes_hash_when_no_frozen_digest(tmp_path: Path) -> None:
+@pytest.mark.parametrize("frozen_hash", ["", "0" * 63, "z" * 64, "A" * 64])
+def test_resolver_rejects_unusable_frozen_hash(
+    tmp_path: Path,
+    frozen_hash: str,
+) -> None:
+    """A frozen entry without a verifiable digest must fail, not pass unchecked."""
+
     database = prepare_database(tmp_path)
     task_id, turn_id, file_ids = create_task_with_turn(
         database.sessions,
         files=[("report.docx", "docx", {})],
     )
     upload_id = str(file_ids["report.docx"])
-    body = b"office bytes"
+    _freeze_upload(database, upload_id, b"office bytes")
+    request = _request(
+        task_id,
+        turn_id,
+        (("upload", upload_id, "source_file", frozen_hash),),
+    )
+
+    with database.sessions() as session, pytest.raises(InputResolutionError) as exc_info:
+        resolve_job_inputs(session, database.settings.data_dir, request)
+
+    assert exc_info.value.code == "TOOL_INPUT_INVALID"
+    assert exc_info.value.message == "输入冻结哈希无效"
+
+
+def test_resolver_rejects_unsupported_upload_format(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path)
+    task_id, turn_id, file_ids = create_task_with_turn(
+        database.sessions,
+        files=[("payload.zip", "zip", {})],
+    )
+    upload_id = str(file_ids["payload.zip"])
+    body = b"archive bytes"
     _freeze_upload(database, upload_id, body)
-    request = _request(task_id, turn_id, (("upload", upload_id, "source_file", ""),))
+    request = _request(
+        task_id,
+        turn_id,
+        (("upload", upload_id, "source_file", hashlib.sha256(body).hexdigest()),),
+    )
 
-    with database.sessions() as session:
-        resolved = resolve_job_inputs(session, database.settings.data_dir, request)
+    with database.sessions() as session, pytest.raises(InputResolutionError) as exc_info:
+        resolve_job_inputs(session, database.settings.data_dir, request)
 
-    assert resolved[0].sha256 == hashlib.sha256(body).hexdigest()
+    assert exc_info.value.code == "TOOL_INPUT_INVALID"
+    assert exc_info.value.message == "输入文件格式不受支持"
+
+
+def test_resolver_rejects_unsupported_artifact_format(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path)
+    task_id, turn_id, _ = create_task_with_turn(database.sessions)
+    artifact_id = "77777777-7777-4777-8777-777777777777"
+    body = b"published archive bytes"
+    _published_artifact(
+        database,
+        task_id=task_id,
+        turn_id=turn_id,
+        artifact_id=artifact_id,
+        body=body,
+        file_name=None,
+        file_format="zip",
+    )
+    request = _request(
+        task_id,
+        turn_id,
+        (("artifact", artifact_id, "base_document", hashlib.sha256(body).hexdigest()),),
+    )
+
+    with database.sessions() as session, pytest.raises(InputResolutionError) as exc_info:
+        resolve_job_inputs(session, database.settings.data_dir, request)
+
+    assert exc_info.value.code == "TOOL_INPUT_INVALID"
+    assert exc_info.value.message == "输入文件格式不受支持"
 
 
 def test_resolver_returns_empty_tuple_without_frozen_inputs(tmp_path: Path) -> None:

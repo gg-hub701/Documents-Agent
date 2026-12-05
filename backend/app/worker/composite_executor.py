@@ -5,12 +5,15 @@ with the digest observed at planning time. Resolution is the single place that
 turns those frozen ids into real files: it re-checks ownership, publication
 state, path containment, existence, and the digest before handing a
 ``ResolvedInput`` to a handler, so handlers never re-derive trust and never
-learn an absolute filesystem path from the model.
+learn an absolute filesystem path from the model. A frozen entry is only usable
+when its digest is a lowercase 64-character hex string, so an unfrozen or
+corrupted plan entry fails closed instead of passing an unchecked file through.
 """
 
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
 from sqlalchemy.orm import Session
@@ -34,12 +37,26 @@ class InputResolutionError(ValueError):
         self.message = message
 
 
+# Producers store digests via ``hexdigest()``, so the frozen form is lowercase hex.
+_FROZEN_DIGEST = re.compile(r"\A[0-9a-f]{64}\Z")
+
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as source:
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _supported_format(raw_format: str) -> SupportedFormat:
+    try:
+        return SupportedFormat(raw_format)
+    except ValueError as exc:
+        raise InputResolutionError(
+            "TOOL_INPUT_INVALID",
+            "输入文件格式不受支持",
+        ) from exc
 
 
 def resolve_job_inputs(
@@ -49,6 +66,11 @@ def resolve_job_inputs(
 ) -> tuple[ResolvedInput, ...]:
     resolved: list[ResolvedInput] = []
     for kind, input_id, role, frozen_hash in request.frozen_inputs:
+        if not _FROZEN_DIGEST.match(frozen_hash):
+            raise InputResolutionError(
+                "TOOL_INPUT_INVALID",
+                "输入冻结哈希无效",
+            )
         if kind == "upload":
             uploaded = session.get(UploadedFile, input_id)
             if uploaded is None or uploaded.task_id != request.task_id:
@@ -57,7 +79,7 @@ def resolve_job_inputs(
                     "输入文件不属于当前任务",
                 )
             relative_path = uploaded.stored_name
-            file_format = SupportedFormat(uploaded.format)
+            file_format = _supported_format(uploaded.format)
             original_name = uploaded.original_name
         elif kind == "artifact":
             artifact = session.get(Artifact, input_id)
@@ -71,7 +93,7 @@ def resolve_job_inputs(
                     "输入产物不存在或未发布",
                 )
             relative_path = artifact.relative_path
-            file_format = SupportedFormat(artifact.format)
+            file_format = _supported_format(artifact.format)
             configured_name = artifact.metadata_json.get("file_name")
             original_name = (
                 str(configured_name)
@@ -97,7 +119,7 @@ def resolve_job_inputs(
                 "输入文件不存在",
             )
         actual_hash = _sha256(path)
-        if frozen_hash and actual_hash != frozen_hash:
+        if actual_hash != frozen_hash:
             raise InputResolutionError(
                 "TOOL_INPUT_INVALID",
                 "输入文件哈希与冻结值不一致",
