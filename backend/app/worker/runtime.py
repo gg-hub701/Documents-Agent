@@ -30,6 +30,7 @@ from app.worker.composite_executor import (
 )
 from app.worker.csv_edit import CsvEditHandler
 from app.worker.csv_read import CsvReadHandler
+from app.worker.document_convert import DocumentConversionHandler
 from app.worker.lease import LeaseManager
 from app.worker.office_edit import OfficeEditHandler
 from app.worker.office_read import OfficeReadHandler
@@ -120,6 +121,7 @@ def build_worker_runner(
     office_edit = OfficeEditHandler()
     csv_read = CsvReadHandler()
     csv_edit = CsvEditHandler()
+    document_convert = DocumentConversionHandler()
     legacy_handler = LegacyReadToolHandler(legacy_read)
     registry = ToolRegistry()
     registry.register(
@@ -163,6 +165,13 @@ def build_worker_runner(
     registry.register("csv.read", {SupportedFormat.CSV}, csv_read)
     registry.register("csv.transform", {SupportedFormat.CSV}, csv_edit)
     registry.register("pdf.read", {SupportedFormat.PDF}, office_read)
+    registry.register(
+        "document.convert",
+        {SupportedFormat.DOCX, SupportedFormat.PPTX},
+        document_convert,
+    )
+    registry.register("word.convert_pdf", {SupportedFormat.DOCX}, document_convert)
+    registry.register("ppt.convert_pdf", {SupportedFormat.PPTX}, document_convert)
     publisher = ArtifactPublisher(
         session_factory=sessions,
         clock=clock,

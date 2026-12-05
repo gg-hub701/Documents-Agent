@@ -21,6 +21,7 @@ from app.worker.composite_executor import (
 )
 from app.worker.csv_edit import CsvEditHandler
 from app.worker.csv_read import CsvReadHandler
+from app.worker.document_convert import DocumentConversionHandler
 from app.worker.office_read import OfficeReadHandler
 from app.worker.runtime import (
     UnavailableModelGateway,
@@ -176,6 +177,14 @@ def test_composite_registry_maps_csv_pdf_and_legacy_formats(
         assert isinstance(
             executor.handler_for("document.edit", SupportedFormat.CSV),
             CsvEditHandler,
+        )
+        assert isinstance(
+            executor.handler_for("document.convert", SupportedFormat.DOCX),
+            DocumentConversionHandler,
+        )
+        assert isinstance(
+            executor.handler_for("document.convert", SupportedFormat.PPTX),
+            DocumentConversionHandler,
         )
     finally:
         engine.dispose()
