@@ -79,7 +79,13 @@ def main() -> None:
                 )
             return schema.model_validate(
                 {
-                    "task_kinds": ["read"],
+                    "steps": [
+                        {
+                            "task_kind": "read",
+                            "goal": context.get("instruction")
+                            or "读取上传文件并给出来源定位",
+                        },
+                    ],
                     "goal": context.get("instruction") or "读取上传文件并给出来源定位",
                     "files": declared_files,
                     "outputs": [],
