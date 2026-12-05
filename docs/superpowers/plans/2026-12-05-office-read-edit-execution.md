@@ -10,59 +10,6 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-05-office-read-edit-execution-design.md`
 
-## Execution Progress (live)
-
-Updated 2026-12-05 after Task 2 completed. Step checkboxes for Tasks 1 and 2 are
-kept in sync with this section.
-
-**Completed**
-
-- Task 1: Tool Registry and Shared Contracts. Commits `bdd17fd`
-  (`feat: add format-aware worker tool registry`) and `7279f8f`
-  (`test: import worker tool registry from production namespace`). Full suite
-  `609 passed`; ruff clean; touched-file pyright clean. Report:
-  `.superpowers/sdd/office-read-edit-execution/task-1-report.md`.
-- Task 2: Frozen Input Resolution. Commit `67442d2`
-  (`feat: resolve frozen worker inputs`). New
-  `backend/app/worker/composite_executor.py` plus
-  `backend/tests/test_worker_input_resolution.py`; full suite `622 passed`,
-  focused `13 passed`, ruff and touched-file pyright clean. Report:
-  `.superpowers/sdd/office-read-edit-execution/task-2-report.md`.
-
-**Next: Task 3: Read Snapshot Persistence** (not started)
-
-Task 2 detail
-
-- Files created: `backend/app/worker/composite_executor.py` and
-  `backend/tests/test_worker_input_resolution.py`. The brief lists the executor as
-  "Modify"; it is created, per the pre-flight ruling.
-- Resolver follows Step 3 verbatim: `InputResolutionError(code, message)` and
-  `resolve_job_inputs(session, data_dir, request) -> tuple[ResolvedInput, ...]`.
-  It validates upload/artifact ownership against `request.task_id`, requires
-  `state == "published"` for artifacts, confines paths through
-  `resolve_relative_path` and `ensure_within`, requires the file to exist, and
-  compares the recomputed SHA-256 against the frozen digest. Only a module
-  docstring was added on top of the brief's code.
-- Tests: Step 1's two cases are present as written, plus 11 more covering
-  foreign-task upload, foreign-task artifact, missing file on disk, unpublished
-  artifact, an escaping `stored_name`, unknown input kind, multi-input ordering
-  and ordinals, the artifact `file_name` fallback, an empty frozen digest, and
-  empty `frozen_inputs`. 13 tests total.
-- Step 2 RED verified: collection failed with
-  `ModuleNotFoundError: No module named 'app.worker.composite_executor'`.
-- Step 4 GREEN verified: `uv run pytest backend/tests/test_worker_input_resolution.py -v`
-  -> `13 passed`; together with `test_tool_registry.py` -> `15 passed`.
-- `uv run ruff check` and `uv run ruff format --check` clean on both files (needed
-  7 `SIM117` context merges and 1 `I001` import-block split). `uv run pyright` on
-  both files: `0 errors, 0 warnings`. Step 3's `kind=kind` needed no `Literal`
-  cast because pyright narrows a `str` on `== "upload"` comparisons.
-- Task 2 Step 5 committed as `67442d2`; self-review and report done. Deferred
-  minors recorded in the report: an empty frozen digest skips the hash check by
-  design, an out-of-enum `format` raises a bare `ValueError`, and `size_bytes` is
-  not re-checked.
-
-**Remaining:** Tasks 3-10, none started.
-
 ## Global Constraints
 
 - Scope is DOCX, XLSX, and PPTX only. Do not add PDF execution, document generation, conversion, template generation, or image composition.
@@ -108,7 +55,7 @@ Task 2 detail
 - Consumes: `JobExecutionRequest`, `ModelGateway`, `SupportedFormat`, `DocumentSnapshot`.
 - Produces: `ResolvedInput`, `ToolContext`, `ToolResult`, `ToolHandler`, `ToolRegistry`, `ToolDispatchError`.
 
-- [x] **Step 1: Write the failing registry tests**
+- [ ] **Step 1: Write the failing registry tests**
 
 ```python
 from pathlib import Path
@@ -161,13 +108,13 @@ def test_registry_rejects_unknown_tool_with_stable_code() -> None:
     assert exc_info.value.code == "TOOL_NOT_REGISTERED"
 ```
 
-- [x] **Step 2: Run the registry tests and verify RED**
+- [ ] **Step 2: Run the registry tests and verify RED**
 
 Run: `uv run pytest backend/tests/test_tool_registry.py -v`
 
 Expected: FAIL because `app.worker.tool_registry` does not exist.
 
-- [x] **Step 3: Implement the shared contracts**
+- [ ] **Step 3: Implement the shared contracts**
 
 Create `backend/app/worker/tool_registry.py`:
 
@@ -310,13 +257,13 @@ Add error codes to `ErrorCode` in `backend/app/api/errors.py`:
     ARTIFACT_PUBLISH_FAILED = "ARTIFACT_PUBLISH_FAILED"
 ```
 
-- [x] **Step 4: Run the registry tests and verify GREEN**
+- [ ] **Step 4: Run the registry tests and verify GREEN**
 
 Run: `uv run pytest backend/tests/test_tool_registry.py -v`
 
 Expected: PASS.
 
-- [x] **Step 5: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
 git add backend/app/worker/tool_registry.py backend/app/api/errors.py backend/tests/test_tool_registry.py
@@ -333,7 +280,7 @@ git commit -m "feat: add format-aware worker tool registry"
 - Consumes: `JobExecutionRequest.frozen_inputs`, `UploadedFile`, published `Artifact`.
 - Produces: `InputResolutionError`, `resolve_job_inputs(session, data_dir, request) -> tuple[ResolvedInput, ...]`.
 
-- [x] **Step 1: Write failing input-resolution tests**
+- [ ] **Step 1: Write failing input-resolution tests**
 
 ```python
 import hashlib
@@ -421,13 +368,13 @@ def test_resolver_rejects_hash_mismatch(tmp_path: Path) -> None:
     assert exc_info.value.code == "TOOL_INPUT_INVALID"
 ```
 
-- [x] **Step 2: Verify RED**
+- [ ] **Step 2: Verify RED**
 
 Run: `uv run pytest backend/tests/test_worker_input_resolution.py -v`
 
 Expected: FAIL because `composite_executor.py` and `resolve_job_inputs` do not exist.
 
-- [x] **Step 3: Implement resolver**
+- [ ] **Step 3: Implement resolver**
 
 Create `backend/app/worker/composite_executor.py` with:
 
@@ -541,13 +488,13 @@ def resolve_job_inputs(
     return tuple(resolved)
 ```
 
-- [x] **Step 4: Verify GREEN**
+- [ ] **Step 4: Verify GREEN**
 
 Run: `uv run pytest backend/tests/test_worker_input_resolution.py -v`
 
 Expected: PASS.
 
-- [x] **Step 5: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
 git add backend/app/worker/composite_executor.py backend/tests/test_worker_input_resolution.py
