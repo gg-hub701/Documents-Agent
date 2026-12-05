@@ -113,6 +113,7 @@ Single Worker Process
 | Web SPA | 上传、任务导航、对话、执行时间线、澄清、预览、下载 | 不直接访问本地文件路径，不保存密钥 |
 | API 进程 | HTTP 接口、上传和预检、任务与轮次服务、SSE、下载、删除 | 不执行耗时文档修改或 Office COM |
 | Worker 进程 | 领取任务、执行 Agent、调用工具、调度 Job、验证、修复、发布产物 | 不提供公网接口，不处理前端会话 |
+| Agent Run Supervisor | 持有任务级 AgentRun、生成结构化 AgentDecision、组织多个不可变 DAG step、执行预算和结束报告 | 不直接修改 DAG，不直接操作文件，不保存原始思维链 |
 | Agent Orchestrator | 状态机、意图识别、Job DAG 计划校验、预算、修复控制 | 不生成或执行任意代码 |
 | Job DAG Scheduler | 校验 Job 数量/深度/环，计算就绪与阻塞状态，按拓扑串行执行 | 不解释用户意图，不修改计划 |
 | Model Gateway | 统一规划、生成、视觉能力；结构化输出校验；记录调用用量 | 不直接读写文件 |
@@ -199,6 +200,62 @@ intake
 ```
 
 任务内各处理单元拥有独立 `job`。DAG Scheduler 按依赖计算就绪队列；单 Worker 串行执行就绪 Job，避免 Office COM 和大型文档同时争用资源。一个 Job 可以引用零个或多个输入；交付型 Job 只声明一个目标产物或一个有序逻辑结果集，纯读取 Job 可以不声明文件产物。
+
+### 5.1.1 AgentRun 自主循环
+
+单次用户请求启动一个持久化 AgentRun。AgentRun 位于现有 `understand -> compile -> DAG` 流程外侧，但每个 step 仍然只能通过同一套 `Intent`、Plan Compiler、DAG 校验和 Scheduler 执行。
+
+```text
+user goal
+  -> AgentRun(active)
+  -> AgentDecision
+      -> run_intent
+          -> Intent
+          -> immutable Job DAG
+          -> execute / validate / publish
+          -> Observation
+          -> AgentStep persisted
+          -> next AgentDecision
+      -> ask_user
+          -> clarification
+      -> finish
+          -> WorkReport
+      -> fail
+```
+
+触发条件：
+
+1. 当前 AgentRun 属于同一个任务且状态为 `active`。
+2. 当前 step 的 DAG 全部 Job 到达终态。
+3. AgentRun 仍有剩余预算。
+4. 没有更高优先级的用户消息等待处理。
+
+全局任务队列空闲不是自主生成 Intent 的触发条件。没有活动 AgentRun 或任务目标时，Worker 只能进入空闲轮询，不能凭空创建用户任务、文件基准或执行目标。
+
+每个 AgentDecision 必须使用严格结构化 Schema：
+
+```json
+{
+  "action": "run_intent | ask_user | finish | fail",
+  "reason_summary": "当前发现 3 个可修复的格式问题，下一步生成修复 DAG",
+  "expected_progress": ["修复格式问题", "重新验证"],
+  "intent": null,
+  "clarification": null
+}
+```
+
+`reason_summary` 仅保存用户可理解的决策摘要，不保存原始思维链。`run_intent` 时，Intent 必须重新经过现有理解结果校验、Plan Compiler 和 DAG 校验；新 step 产生新的 `TaskTurn` 或内部 step 记录，旧 DAG 不可修改。
+
+每个 step 完成时，系统从持久化事实生成 Observation，至少包含：
+
+- 本 step 新增的 artifact ID、结果组 ID 和验证结果 ID；
+- 成功、警告、失败、阻塞和中断的 Job；
+- 已覆盖文件、区域、章节或工作表；
+- 可继续使用的已发布工作副本；
+- 警告、稳定错误码和未完成项；
+- 本 step 的模型调用、工具调用和耗时。
+
+AgentRun 结束条件：模型选择 `finish`，用户消息抢占，用户澄清暂停，预算耗尽，连续无进展，决策签名重复，或发生不可恢复错误。结束时必须生成 WorkReport，并区分完成、部分完成、失败、被中断和预算耗尽。
 
 ### 5.2 意图与约束
 
@@ -305,14 +362,23 @@ intake
 |---|---|
 | 单文件模型调用 | 12 次 |
 | 单文件工具调用 | 30 次 |
-| 单任务硬超时 | 15 分钟 |
+| 单个 AgentRun 硬超时 | 15 分钟 |
+| 单个 AgentRun 的 AgentStep | 6 个 |
+| 连续只读 AgentStep | 2 个 |
+| 每个 DAG 的 Job 数量 | 20 个 |
 | 验证失败后的修复轮次 | 2 轮 |
-| 单轮 Job 数量 | 20 个 |
 | 依赖边深度 | 3 |
 | 队列长度 | 3 个任务 |
 | 同时运行任务 | 1 个 |
 
 模型请求的网络重试也计入调用预算。达到上限时，Worker 停止当前 Job，记录最后阶段、未完成项和建议，不继续扩大任务范围。
+
+AgentRun 还必须执行进度门禁：
+
+1. 连续 2 个只读 AgentStep 后，下一步只能选择修改、澄清、结束或失败；若仍选择只读，必须声明未被覆盖的文件或区域，并通过系统进度校验。
+2. 连续 2 个 step 没有新增证据、产物、验证事实或问题状态变化时，停止 AgentRun。
+3. 相同输入引用、相同 Intent 或相同决策签名不得重复执行。
+4. 任何时刻收到新的用户消息，当前 AgentRun 暂停或结束，由用户消息优先。
 
 ### 5.6 上下文与长文档检索
 
@@ -361,6 +427,7 @@ intake
 5. Job 重试是新的 `attempt` 记录，不覆盖已发布产物。工具只能读取创建本次 attempt 时冻结的输入哈希。
 6. Scheduler 的每次状态变化同时写入数据库和 `job.status` 事件；崩溃恢复后从数据库重新计算就绪、执行中、被阻塞和中断状态。
 7. 若任务因执行器或应用异常中断且验证未完成，则保持 `interrupted`，不得按 `failed`、`partial_success` 或 `warning` 覆盖中断事实；否则没有任何可交付终态 Job 时为 `failed`，成功或警告与失败或阻塞并存时为 `partial_success`，并列出每个 Job 的可下载产物和阻塞链。
+8. AgentRun 活跃时，单个 DAG 结束只结束当前 AgentStep；只有 AgentRun 选择 `finish`、预算耗尽或用户消息抢占时，才结束任务级执行并生成 WorkReport。
 
 ## 6. 文档平台设计
 
@@ -729,14 +796,16 @@ Worker 循环：
 3. 载入并校验当前轮次 Job DAG，重新计算就绪、等待前驱和被阻塞 Job。
 4. 按确定性拓扑顺序串行执行就绪 Job；每个 Job 完成验证和发布后才解锁后继。
 5. 每个阶段写入持久事件，包括 `job.waiting`、`job.started`、`artifact.ready` 和 `job.blocked`。
-6. 完成或失败后释放租约并聚合任务状态。
-7. 若无任务，使用带抖动的短轮询等待，不忙循环。
+6. 单个 DAG 到达终态后，如果 AgentRun 仍为 `active` 且预算可用，生成结构化 Observation 并请求下一份 AgentDecision；选择继续时创建内部 AgentStep 和新的不可变 DAG。
+7. AgentRun 选择 `finish`、预算耗尽、连续无进展或用户消息抢占时，生成 WorkReport 并聚合任务终态。
+8. 完成、中断或失败后释放租约。
+9. 若无任务，使用带抖动的短轮询等待，不忙循环；全局空闲不得触发新的自主 Intent。
 
 SQLite 事务使用 `BEGIN IMMEDIATE` 保护队列原子性。Worker 只存在一个实例，因此不引入分布式锁。
 
 ### 8.3 租约与崩溃恢复
 
-Worker 定期写入任务心跳。启动时，任何 `running`、`waiting_dependency`、`validating` 或 `repairing` 且租约过期的任务都转为 `interrupted`，其正在执行的 Job 同样转为 `interrupted`。Scheduler 重新计算依赖事实并保留已发布结果：前驱已成功且产物有效的后继记录为可重新发起，必要前驱永久失败或产物不可用的后继转为 `blocked`；中断轮次不会自动续跑。用户必须明确选择原件或最新有效已发布工作副本/结果后重新发起，未验证 staging 文件和最后事件只保留用于诊断，不自动发布或复用。
+Worker 定期写入任务心跳。启动时，任何 `running`、`waiting_dependency`、`validating` 或 `repairing` 且租约过期的任务都转为 `interrupted`，其正在执行的 Job 同样转为 `interrupted`。活跃 AgentRun 同时转为 `interrupted`，保留已完成 step、Observation 和已发布结果，不自动续跑下一步。Scheduler 重新计算依赖事实并保留已发布结果：前驱已成功且产物有效的后继记录为可重新发起，必要前驱永久失败或产物不可用的后继转为 `blocked`；中断轮次不会自动续跑。用户必须明确选择原件或最新有效已发布工作副本/结果后重新发起，未验证 staging 文件和最后事件只保留用于诊断，不自动发布或复用。
 
 ### 8.4 事件传输
 
@@ -874,6 +943,8 @@ FastAPI 与 Pydantic 是 HTTP 请求、响应和 SSE 事件的唯一契约源。
 
 `TaskDetail.jobs` 至少返回 `job_id`、`job_type`、`status`、`depends_on`、`input_refs`、`target_format`、`dependency_state`、`result_artifact_id`、`result_group_id`、`result_artifact_ids`、`warnings` 和 `blocked_reason`。单文件结果使用 `result_artifact_id`；多文件逻辑结果集使用 `result_group_id` 和有序的 `result_artifact_ids`。任务详情必须能恢复完整 DAG，而不仅是线性事件列表。
 
+`TaskDetail` 还必须返回当前 `agent_run` 和按顺序排列的 `agent_steps` 摘要，至少包含动作、状态、决策摘要、预算、关联轮次、Observation 摘要、停止原因和最终 WorkReport 引用。AgentStep 不得返回原始思维链或完整模型响应。
+
 新增轮次请求：
 
 ```json
@@ -928,9 +999,16 @@ data: {"seq":1042,"type":"job.status","task_id":"...","turn_id":"...","job_id":"
 | `artifact.ready` | 可预览或下载产物发布 |
 | `turn.finished` | 当前轮次结束 |
 | `task.finished` | 任务聚合状态结束 |
+| `agent.run.started` | AgentRun 创建并开始 |
+| `agent.step.started` | AgentDecision 已接受并开始一个不可变 DAG step |
+| `agent.step.finished` | AgentStep 的 DAG 和 Observation 已持久化 |
+| `agent.budget.exhausted` | AgentStep、连续只读或 AgentRun 时间预算耗尽 |
+| `agent.report.ready` | WorkReport 已生成并可读取 |
 | `heartbeat` | 连接保活 |
 
 事件 `data` 不得包含 API 密钥、完整文档文本、绝对路径、原始模型响应或内部提示词。
+
+Agent 事件只描述动作、状态、预算和事实变化。`reason_summary` 必须限制长度、经过脱敏，并且是决策摘要而非模型内部推理文本。
 
 ### 9.8 预览与下载响应
 
@@ -1005,6 +1083,7 @@ data: {"seq":1042,"type":"job.status","task_id":"...","turn_id":"...","job_id":"
 
 ```text
 tasks
+  1--N agent_runs
   1--N task_turns
   1--N uploaded_files
   1--N jobs
@@ -1016,6 +1095,13 @@ task_turns
   1--N messages
   1--N jobs
   1--N clarifications
+
+agent_runs
+  1--N agent_steps
+  0..1--1 root task_turn
+
+agent_steps
+  0..1--1 task_turn
 
 jobs
   N--N jobs via job_dependencies
@@ -1061,7 +1147,10 @@ uploaded_files
 | `id` | TEXT PK | UUID |
 | `task_id` | TEXT FK | 所属任务 |
 | `sequence` | INTEGER | 任务内轮次序号 |
-| `instruction` | TEXT | 用户原始指令 |
+| `instruction` | TEXT | 用户原始指令或 AgentStep 的内部执行目标 |
+| `origin` | TEXT | user/agent；区分用户轮次和自主 step |
+| `agent_run_id` | TEXT FK NULL | 所属 AgentRun |
+| `agent_step_no` | INTEGER NULL | AgentRun 内步骤序号 |
 | `task_kinds` | JSON | read/edit/convert/image_compose/template_generate/generate_from_scratch 的组合 |
 | `status` | TEXT | queued/planning/awaiting_clarification/running/waiting_dependency/validating/repairing/succeeded/partial_success/warning/failed/interrupted/cancelled |
 | `constraints_json` | JSON | 结构化约束和假设 |
@@ -1267,6 +1356,8 @@ JSON 中不保存完整模板正文，只保存完成任务所需的标记和定
 | `task_id` | TEXT FK | 任务 |
 | `turn_id` | TEXT FK NULL | 轮次 |
 | `job_id` | TEXT FK NULL | Job |
+| `agent_run_id` | TEXT FK NULL | 所属 AgentRun |
+| `agent_step_id` | TEXT FK NULL | 所属 AgentStep |
 | `type` | TEXT | 事件类型 |
 | `severity` | TEXT | info/success/warning/error |
 | `message` | TEXT | 用户可读摘要 |
@@ -1346,7 +1437,50 @@ JSON 中不保存完整模板正文，只保存完成任务所需的标记和定
 
 相同作用域和 Key 重放时，请求体哈希必须一致；不一致返回 `IDEMPOTENCY_CONFLICT`。
 
-### 10.19 SQLite 运行配置
+### 10.19 `agent_runs`
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | TEXT PK | UUID |
+| `task_id` | TEXT FK | 所属任务 |
+| `root_turn_id` | TEXT FK | 启动本次自主循环的用户轮次 |
+| `status` | TEXT | active/deciding/executing/observing/waiting_user/completed/partial_success/failed/interrupted/budget_exhausted |
+| `step_count` | INTEGER | 已执行 AgentStep 数，最大 6 |
+| `read_only_streak` | INTEGER | 连续只读 step 数，最大 2 |
+| `no_progress_streak` | INTEGER | 连续无进展 step 数 |
+| `progress_json` | JSON | 已覆盖文件/区域、证据、产物和验证事实 |
+| `budget_json` | JSON | step、只读、Job、时间及模型/工具预算快照 |
+| `stop_reason` | TEXT NULL | finish/user_priority/budget/no_progress/duplicate/failure |
+| `work_report_json` | JSON NULL | 最终结构化工作报告 |
+| `report_message_id` | TEXT FK NULL | 对应 assistant 消息 |
+| `started_at` | DATETIME | 开始时间 |
+| `finished_at` | DATETIME NULL | 结束时间 |
+
+索引：`task_id, status`、`task_id, started_at`。
+
+### 10.20 `agent_steps`
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | TEXT PK | UUID |
+| `agent_run_id` | TEXT FK | 所属 AgentRun |
+| `sequence` | INTEGER | 从 1 开始的步骤序号 |
+| `turn_id` | TEXT FK NULL | 本 step 的不可变 DAG 轮次 |
+| `decision_json` | JSON | 结构化 AgentDecision 和脱敏决策摘要 |
+| `decision_signature` | TEXT | 动作、Intent、输入和覆盖目标的确定性哈希 |
+| `intent_json` | JSON NULL | 本 step 的结构化 Intent |
+| `observation_json` | JSON NULL | DAG 终态后的事实快照 |
+| `progress_json` | JSON NULL | 相对上一步新增的证据、产物和验证变化 |
+| `status` | TEXT | deciding/running/observing/succeeded/warning/failed/blocked/interrupted |
+| `model_calls` | INTEGER | 本 step 模型调用数 |
+| `tool_calls` | INTEGER | 本 step 工具调用数 |
+| `error_json` | JSON NULL | 稳定错误码和脱敏诊断 |
+| `started_at` | DATETIME | 开始时间 |
+| `finished_at` | DATETIME NULL | 结束时间 |
+
+唯一索引：`agent_run_id, sequence`；索引：`decision_signature`。
+
+### 10.21 SQLite 运行配置
 
 每个连接必须启用：
 
@@ -1365,10 +1499,12 @@ PRAGMA synchronous = NORMAL;
 
 ```text
 understand(context, schema) -> validated Intent
+decide_next_step(observation, budget, schema) -> validated AgentDecision
 plan_dag(intent, capabilities, schema) -> validated JobDag
 map_template(manifest, data_profiles, schema) -> TemplateMapping
 generate_spec(context, output_schema) -> GenerationSpec
 vision(images_or_regions, prompt, output_schema) -> VisionObservation
+generate_work_report(run_facts, output_schema) -> WorkReport
 ```
 
 网关负责：
@@ -1443,6 +1579,7 @@ LOG_LEVEL
 - Job DAG 执行时间线，展示前驱/后继、等待前驱、被阻塞和成功发布
 - 工具步骤与验证摘要
 - 模板诊断与字段映射摘要
+- AgentRun 步骤筛选、预算消耗、只读连续次数和停止原因
 - 歧义澄清卡
 - 固定底部指令输入和提交按钮
 
@@ -1496,6 +1633,7 @@ LOG_LEVEL
 | 文件角色 | `FileRoleBadge`、角色选择和角色依据 Popover |
 | 对话 | 自定义消息组件、`Avatar`、`Typography` |
 | 时间线 | Ant Design `Timeline` 的 DAG 定制封装 `JobDagTimeline` |
+| AgentRun | `AgentRunTimeline`、预算条、停止原因和唯一定界面的 WorkReport |
 | 澄清 | 自定义 `ClarificationCard`，含建议按钮和自由输入 |
 | 模板诊断 | `TemplateDiagnosticPanel`、字段映射表、缺少数据提示 |
 | 转换摘要 | `ConversionSummary`，显示 source→target、保真和损失项 |
@@ -1515,6 +1653,7 @@ TanStack Query 管理：
 - 任务列表和任务详情
 - 上传和预检记录
 - 轮次、Job DAG、文件角色、模板映射、产物、来源血缘和验证结果
+- AgentRun、AgentStep、结构化 Observation 摘要、预算和 WorkReport
 - 预览元数据和页面 URL
 - 健康检查状态
 
@@ -1530,9 +1669,10 @@ SSE 事件处理：
 1. 按事件 ID 去重。
 2. 更新对应任务、Job、依赖状态和产物的 Query 缓存。
 3. 将展示事件追加到当前轮次时间线。
-4. `task.finished` 到达时刷新任务详情、产物和预览。
-5. 连接中断时显示非阻塞状态并自动重连。
-6. 事件到达顺序异常时重新拉取任务详情，不盲目重排。
+4. `agent.step.*`、`agent.budget.exhausted` 和 `agent.report.ready` 更新 AgentRun 时间线与预算，不展示原始思维链。
+5. `task.finished` 到达时刷新任务详情、产物和预览。
+6. 连接中断时显示非阻塞状态并自动重连。
+7. 事件到达顺序异常时重新拉取任务详情，不盲目重排。
 
 ### 12.6 交互流程
 
@@ -1551,6 +1691,14 @@ SSE 事件处理：
 2. 卡片提供 2 至 3 个互斥建议答案、一个推荐标识和对应原因，并保留自由输入。
 3. 提交后按钮进入等待状态，任务恢复后自动替换为执行时间线。
 4. 用户可以取消当前轮次，不修改文件。
+
+#### 自主执行与预算
+
+1. 用户提交目标后显示当前 AgentRun、已用 step 和剩余预算，不把内部决策摘要冒充用户消息。
+2. 单步只读 DAG 完成后，下一 step 可显示“基于检查结果继续修复”或“等待用户确认”。
+3. 连续只读达到 2 步后，后续动作只能是修改、澄清、结束或失败；前端显示只读预算耗尽原因。
+4. AgentRun 达到 6 step、15 分钟或模型/工具预算时，保留已发布结果并显示 WorkReport 的未完成项。
+5. 新用户消息到达时，暂停当前 AgentRun 并优先显示用户轮次；不得让自主步骤覆盖用户新指令。
 
 #### 执行与验证
 
@@ -1626,6 +1774,14 @@ SSE 事件处理：
 - 前驱警告可以继续转换，但转换结果继承警告；前驱失败、被删除或哈希变化时后继立即阻塞。
 - 一个生成或转换 Job 失败不删除其他分支的已发布产物，批量下载清单明确排除失败和被阻塞分支。
 
+### 13.7 AgentRun 预算与无进展
+
+- 每个 DAG 仍独立执行现有 20 Job、依赖深度和修复轮次限制；AgentRun 预算不能突破 DAG 预算。
+- 连续 2 个 step 没有新增证据、产物、验证事实或问题状态变化时，AgentRun 停止并生成 `NO_PROGRESS` 报告。
+- 相同决策签名、相同输入签名和相同只读覆盖目标不得重复执行；重复决策返回稳定错误并停止当前 AgentRun。
+- 达到 6 step、15 分钟、模型或工具调用预算时，停止新增调用，保留已发布结果，WorkReport 标记预算耗尽和未完成项。
+- 用户消息到达时，AgentRun 进入 `waiting_user` 或 `completed`；未执行 step 不得在恢复后静默补跑。
+
 ## 14. 安全与隐私
 
 ### 14.1 本地边界
@@ -1669,9 +1825,9 @@ SSE 事件处理：
 
 | 层级 | 内容 |
 |---|---|
-| 单元测试 | 状态机、DAG 环/深度/就绪判定、预算、歧义门禁、路径守卫、Schema、状态聚合、错误映射 |
+| 单元测试 | 状态机、DAG 环/深度/就绪判定、AgentDecision、只读/无进展门禁、预算、歧义门禁、路径守卫、Schema、状态聚合、错误映射 |
 | 契约测试 | Pydantic 模型、OpenAPI、SSE 判别联合、Job/结果组 DTO、模板诊断、转换矩阵、工具参数和响应 |
-| Repository 测试 | 事务、租约、幂等、Job 领取、依赖哈希、结果组顺序、产物血缘、级联删除、迁移 |
+| Repository 测试 | 事务、租约、幂等、AgentRun/AgentStep 持久化与恢复、Job 领取、依赖哈希、结果组顺序、产物血缘、级联删除、迁移 |
 | 文本/表格测试 | 编码候选、CSV 方言与引号/多行字段、统计、公式注入、MD AST、TXT 定位 |
 | 图片测试 | 格式探测、EXIF 方向、Alpha、像素上限、透明转 JPEG、图片合成顺序 |
 | 文档工具测试 | DOCX/XLSX/PPTX 的读取、修改、定位和保留对象；PDF 的只读解析、提取、定位和警告 |
@@ -1679,7 +1835,7 @@ SSE 事件处理：
 | 模板测试 | DOCX/XLSX/PPTX 四类标记、跨 run 标记、重复行、图片占位、可选区块和诊断码 |
 | 生成测试 | 无来源与多来源 GenerationSpec、六种直接目标格式、PDF 依赖转换和多 Job 隔离 |
 | 验证器测试 | 文件重开、编码、表格、样式断言、公式复算、图表引用、页面渲染、未验证和继承警告 |
-| 集成测试 | 真实 API、SQLite、Worker、DAG Scheduler、SSE、转换链、结果组 ZIP 清单和固定模型适配器 |
+| 集成测试 | 真实 API、SQLite、Worker、AgentRun 多 step 循环、单步只读、预算耗尽、DAG Scheduler、SSE、转换链、结果组 ZIP 清单和固定模型适配器 |
 | Office 测试 | Windows 本机或 Windows CI 执行 COM 渲染、重算和目录更新 |
 
 ### 15.2 文档夹具
@@ -1706,8 +1862,8 @@ SSE 事件处理：
 ### 15.3 前端测试
 
 - Vitest 测试 Token、状态映射、Query 缓存更新和错误展示。
-- Testing Library 测试上传角色、2 至 3 项澄清选项与推荐原因、DAG 时间线、等待前驱、模板映射、部分成功和删除确认。
-- Playwright 测试创建任务、SSE 重连、CSV/MD/TXT/图片预览、依赖链、单 Job/中间产物/批量下载。
+- Testing Library 测试上传角色、2 至 3 项澄清选项与推荐原因、AgentRun 时间线、预算、工作副本、DAG 时间线、等待前驱、模板映射、部分成功和删除确认。
+- Playwright 测试创建任务、AgentRun 检查后修复、只读上限、用户消息抢占、WorkReport、SSE 重连、CSV/MD/TXT/图片预览、依赖链、单 Job/中间产物/批量下载。
 - Playwright 在 1280px、1440px、960px 和 375px 宽度截图。
 - 视觉验证检查文字不溢出、面板不重叠、固定输入区不遮挡内容。
 
@@ -1890,6 +2046,7 @@ MVP 至少记录：
 | SSE 时间线、DAG 和用户友好诊断 | 8.4、9.7、12.4、12.6、18.3 |
 | 隐私、文本/图片/模板安全与路径隔离 | 5.7、8.6、13、14 |
 | 性能、DAG 恢复与依赖一致性 | 5.5、5.9、8.3、16 |
+| 单会话 AgentRun、自主步骤和防无限循环 | 5.1.1、5.5、8.2、8.3、9.5、9.7、10.3、10.19、10.20、13.7 |
 
 ## 20. 设计约束与后续边界
 
@@ -1906,6 +2063,10 @@ MVP 至少记录：
 9. 不提供图片编辑、抠图或独立 AI 生图。
 10. 不承诺 Word/PPT 像素级一致。
 11. 不把未验证的 staged 文件发布为下载结果。
+12. 不允许模型修改已生成 DAG；所有自主下一步必须重新走 Intent、Plan Compiler 和 DAG 校验。
+13. 不允许在全局任务队列空闲时凭空创建自主任务或 Intent。
+14. 不允许 AgentRun 超过 6 step、连续 2 步只读、单 DAG 20 Job 或总计 15 分钟限制。
+15. 不保存或展示原始思维链，只保存结构化 Decision、Observation 和脱敏摘要。
 
 ### 20.2 允许后续扩展但不预先实现
 
@@ -1925,7 +2086,7 @@ MVP 至少记录：
 当以下条件满足时，架构设计可进入实施计划阶段：
 
 1. API、SSE 事件和错误结构无歧义。
-2. 数据库表能表达任务、轮次、Job DAG、输入血缘、模板诊断、中间产物、快照、事件和验证。
+2. 数据库表能表达任务、轮次、AgentRun/AgentStep、Job DAG、输入血缘、模板诊断、中间产物、快照、事件和验证。
 3. 每种文档、文本、表格和图片格式的读、改、转换、生成、渲染和验证责任明确。
 4. 前端三栏交互、视觉令牌、状态和响应式规则明确。
 5. 测试夹具和端到端验收路径明确。

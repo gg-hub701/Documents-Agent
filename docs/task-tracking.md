@@ -4,7 +4,7 @@
 |---|---|
 | 更新时间 | 2026-12-05 |
 | 任务基线 | [`tasks.md`](../tasks.md) |
-| 当前状态 | 待开始 4 项、进行中 0 项、待评审 2 项、部分完成 0 项、阻塞 20 项、完成 61 项（共 87 项） |
+| 当前状态 | 待开始 8 项、进行中 0 项、待评审 0 项、部分完成 0 项、阻塞 26 项、完成 63 项（共 97 项） |
 
 ## 状态说明
 
@@ -102,6 +102,23 @@
 | 完成 | T70 | DI1 | 补齐转换、模板和生成夹具 | T50、T54、T57 | 新增 `templates/`（3 个带标记模板 + 渲染预期）、`transform/`（21 条转换用例，覆盖 7 种格式与风险拒绝）、`cases/`（7 个 GenerationSpec）；`test_fixture_workflow.py` 32 项全绿，等待评审 |
 | **待开始** | T71 | DI2 | 建立 DAG、转换、模板、生成和故障集成测试 | T59、T60、T62、T63 | 前置全部完成 |
 | 阻塞 | T72 | DI3 | 建立 M3 Playwright 用例 | T65、T66、T67、T68、T71 | 等待 T66、T67、T68、T71 完成；T65 已完成 |
+
+## AR：单会话 AgentRun 自主循环
+
+详细范围、文件边界和验收见 [`agent-run-react-division.md`](./agent-run-react-division.md)。本节只使用“后端”和“前端”两个角色。
+
+| 状态 | ID | 负责人 | 任务 | 前置 | 跟踪说明 |
+|---|---|---|---|---|---|
+| **待开始** | AR01 | 后端 | AgentRun/AgentStep 契约和数据库迁移 | T61、T62、T63、T64 | 可开始；先锁定 Decision、Observation、WorkReport Schema 和迁移 |
+| 阻塞 | AR02 | 后端 | AgentRun 状态机和内部 step 服务 | AR01 | 等待契约与持久化 |
+| 阻塞 | AR03 | 后端 | AgentDecision 与不可变 DAG step 编排 | AR02 | 等待 AgentRun 状态机 |
+| 阻塞 | AR04 | 后端 | 预算、进度和防无限单步门禁 | AR02、AR03 | 固定 6 step、连续 2 只读、单 DAG 20 Job、AgentRun 15 分钟 |
+| 阻塞 | AR05 | 后端 | 已发布产物输入和单步只读 DAG | AR01、AR02 | 支持检查后基于 Observation 继续修复 |
+| 阻塞 | AR06 | 后端 | Worker、恢复和 SSE 集成 | AR03、AR04、AR05 | 用户消息优先，DAG 结束不等于 AgentRun 结束 |
+| 阻塞 | AR07 | 后端 | WorkReport 生成和任务详情 | AR06 | 报告只引用持久化事实，不展示思维链 |
+| 阻塞 | AR08 | 前端 | AgentRun 契约、API 和 SSE 适配 | AR01 | 使用生成类型，不手写重复枚举 |
+| 阻塞 | AR09 | 前端 | AgentRun 时间线、预算和用户抢占交互 | AR04、AR08 | 展示步骤、预算、停止原因和输入优先 |
+| 阻塞 | AR10 | 前端 | WorkReport、空状态和 Playwright 验收 | AR07、AR09 | 覆盖检查后修复、预算耗尽、用户抢占和报告 |
 
 ## M4：安全、性能与集成硬化
 

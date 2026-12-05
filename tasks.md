@@ -214,6 +214,12 @@
 | T104 | P1 | DI3 | FE4 | 增加待人工复核清单汇总到结果区 | 低置信 OCR、复杂对象和未验证项集中可见 |
 | T105 | P1 | BE4 | DI1 | 增加失败时“返还原件 + 失败说明”的独立下载选项 | 状态仍为失败，不伪装成功，原件只读可追溯 |
 
+## 11.1 单会话 AgentRun 自主循环追加任务
+
+单会话自主执行采用“AgentRun 外层决策 + 每个 step 重新编译不可变 DAG”的结构，任务编号为 AR01 至 AR10，仅包含前端和后端两个角色。完整任务、依赖、文件边界和验收见 [`docs/agent-run-react-division.md`](docs/agent-run-react-division.md)。
+
+硬限制固定为：单个 AgentRun 最多 6 个 AgentStep，连续只读最多 2 步，每个 DAG 最多 20 个 Job，整个 AgentRun 最多 15 分钟。
+
 ## 12. 明确不排期
 
 以下能力不属于 MVP，不在本任务表内安排实现：
