@@ -153,6 +153,25 @@ def test_conversion_targets_from_upload_need_no_predecessor() -> None:
     assert job.operation.arguments["source_format"] == "txt"
 
 
+def test_image_conversion_is_available_to_plan_compiler() -> None:
+    image = profile(name="cover.png", file_format="png")
+    plan = _compile(
+        intent_payload(
+            file_ids=(image.file_id,),
+            task_kinds=("convert",),
+            conversion_targets=[
+                {"source_format": "png", "target_format": "jpeg"},
+            ],
+        ),
+        {image.file_id: FileRole.CONVERSION_INPUT},
+        (image,),
+    )
+
+    job = plan.dag.by_id()["convert-1"]
+    assert job.job_type is JobType.CONVERT
+    assert job.operation.arguments["target_format"] == "jpeg"
+
+
 def test_two_upload_conversions_create_one_job_per_file() -> None:
     first = profile(name="a.txt", file_format="txt")
     second = profile(name="b.txt", file_format="txt")

@@ -30,6 +30,11 @@ _M1_TOOLS = frozenset(
         COMPOSE_TOOL,
     },
 )
+_IMAGE_FORMATS = (
+    SupportedFormat.PNG,
+    SupportedFormat.JPEG,
+    SupportedFormat.WEBP,
+)
 
 # Provisional M1 subset of the P0 conversion matrix. The versioned registry
 # added by T50 becomes the single source of truth and replaces this table.
@@ -47,6 +52,11 @@ _M1_CONVERSIONS = frozenset(
         (SupportedFormat.XLSX, SupportedFormat.PDF),
         (SupportedFormat.PPTX, SupportedFormat.PDF),
     },
+) | frozenset(
+    (source, target)
+    for source in _IMAGE_FORMATS
+    for target in _IMAGE_FORMATS
+    if source is not target
 )
 
 

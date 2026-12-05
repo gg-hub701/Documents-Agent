@@ -8,6 +8,7 @@ import pytest
 from app.worker.document_convert import DocumentConversionHandler
 from docx import Document
 from openpyxl import Workbook, load_workbook
+from PIL import Image
 from pptx import Presentation
 
 from backend.tests.support.worker_tool_context import make_convert_context
@@ -114,6 +115,59 @@ async def test_conversion_handler_rejects_non_pdf_target(
 
     result = await DocumentConversionHandler().execute(
         make_convert_context(source, "docx", "markdown"),
+    )
+
+    assert result.status == "failed"
+    assert result.error_code == "TOOL_NOT_REGISTERED"
+
+
+@pytest.mark.parametrize(
+    ("source_format", "source_pil_format", "target_format", "target_pil_format"),
+    [
+        ("png", "PNG", "jpeg", "JPEG"),
+        ("png", "PNG", "webp", "WEBP"),
+        ("jpeg", "JPEG", "png", "PNG"),
+        ("jpeg", "JPEG", "webp", "WEBP"),
+        ("webp", "WEBP", "png", "PNG"),
+        ("webp", "WEBP", "jpeg", "JPEG"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_image_formats_convert_in_every_direction(
+    tmp_path: Path,
+    source_format: str,
+    source_pil_format: str,
+    target_format: str,
+    target_pil_format: str,
+) -> None:
+    source = tmp_path / f"source.{source_format}"
+    Image.new("RGB", (32, 24), (20, 60, 120)).save(
+        source,
+        format=source_pil_format,
+    )
+    original_bytes = source.read_bytes()
+
+    result = await DocumentConversionHandler().execute(
+        make_convert_context(source, source_format, target_format),
+    )
+
+    assert result.status == "succeeded"
+    assert result.output_path is not None
+    assert result.output_format is not None
+    assert result.output_format.value == target_format
+    assert source.read_bytes() == original_bytes
+    with Image.open(result.output_path) as converted:
+        assert converted.format == target_pil_format
+        assert converted.size == (32, 24)
+
+
+@pytest.mark.asyncio
+async def test_image_conversion_rejects_same_format(tmp_path: Path) -> None:
+    source = tmp_path / "source.png"
+    Image.new("RGB", (8, 8), "red").save(source)
+
+    result = await DocumentConversionHandler().execute(
+        make_convert_context(source, "png", "png"),
     )
 
     assert result.status == "failed"

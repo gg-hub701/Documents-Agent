@@ -42,6 +42,7 @@ from app.worker.read_executor import ReadJobExecutor
 from app.worker.runner import WorkerRunner
 from app.worker.tool_registry import ToolRegistry
 from docx import Document
+from PIL import Image
 from pptx import Presentation
 from sqlalchemy import select
 
@@ -147,6 +148,9 @@ def make_worker_env(
             SupportedFormat.PPTX,
             SupportedFormat.CSV,
             SupportedFormat.XLSX,
+            SupportedFormat.PNG,
+            SupportedFormat.JPEG,
+            SupportedFormat.WEBP,
         },
         document_convert,
     )
@@ -838,6 +842,58 @@ async def test_worker_exports_every_xlsx_sheet_as_ordered_csv_group(
             "Empty.csv",
         ]
         assert zip_file.read("Sales.csv") == b"name,amount\nAlice,10\n"
+
+
+@pytest.mark.asyncio
+async def test_worker_converts_transparent_png_to_jpeg_and_publishes(
+    tmp_path: Path,
+) -> None:
+    fixture = make_worker_env(
+        tmp_path,
+        file_name="transparent.png",
+        file_format="png",
+        instruction="将 PNG 转为 JPEG",
+    )
+    with Image.new("RGBA", (32, 24), (0, 0, 0, 0)) as image:
+        image.putpixel((10, 10), (20, 160, 80, 255))
+        image.save(fixture.source_path, format="PNG")
+    original_bytes = fixture.source_path.read_bytes()
+    fixture.sync_upload_hash()
+    fixture.gateway.set_response(
+        ModelOperation.UNDERSTAND,
+        intent_payload(
+            file_ids=(fixture.file_id,),
+            task_kinds=("convert",),
+            selected_role="conversion_input",
+            conversion_targets=[
+                {"source_format": "png", "target_format": "jpeg"},
+            ],
+        ),
+    )
+
+    result = await fixture.runner.run_once()
+
+    assert result.turn_status is TurnStatus.WARNING
+    assert fixture.source_path.read_bytes() == original_bytes
+    with fixture.database.sessions() as session:
+        artifact = session.scalar(select(Artifact))
+        job = session.scalar(select(Job))
+        assert artifact is not None
+        assert job is not None
+        assert job.warning_codes_json == ["TRANSPARENT_BACKGROUND_FLATTENED"]
+    assert artifact.format == "jpeg"
+    assert artifact.state == "published"
+    assert job.result_artifact_id == artifact.id
+    output_path = fixture.database.settings.data_dir / artifact.relative_path
+    with Image.open(output_path) as converted:
+        assert converted.format == "JPEG"
+        red, green, blue = cast(
+            tuple[int, int, int],
+            converted.convert("RGB").getpixel((0, 0)),
+        )
+    assert red > 240
+    assert green > 240
+    assert blue > 240
 
 
 @pytest.mark.asyncio
