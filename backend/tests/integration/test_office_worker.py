@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -12,7 +14,8 @@ import pymupdf
 import pytest
 from app.api.schemas.tasks import TurnStatus
 from app.api.schemas.uploads import SupportedFormat
-from app.infrastructure.db.models.artifact import Artifact
+from app.application.delivery import DeliveryService
+from app.infrastructure.db.models.artifact import Artifact, ResultGroup
 from app.infrastructure.db.models.job import Job, ToolInvocation, ValidationResult
 from app.infrastructure.db.models.task import Message
 from app.infrastructure.db.models.upload import (
@@ -139,7 +142,12 @@ def make_worker_env(
     )
     registry.register(
         "document.convert",
-        {SupportedFormat.DOCX, SupportedFormat.PPTX},
+        {
+            SupportedFormat.DOCX,
+            SupportedFormat.PPTX,
+            SupportedFormat.CSV,
+            SupportedFormat.XLSX,
+        },
         document_convert,
     )
     publisher = ArtifactPublisher(
@@ -697,6 +705,139 @@ async def test_worker_converts_pptx_to_pdf_and_publishes(tmp_path: Path) -> None
         artifact = session.scalar(select(Artifact))
     assert artifact is not None
     assert artifact.format == "pdf"
+
+
+@pytest.mark.asyncio
+async def test_worker_converts_csv_to_xlsx_and_publishes(tmp_path: Path) -> None:
+    fixture = make_worker_env(
+        tmp_path,
+        file_name="orders.csv",
+        file_format="csv",
+        instruction="将 CSV 转为 Excel",
+    )
+    fixture.source_path.write_text(
+        "name,amount\nAlice,10\nBob,20\n",
+        encoding="utf-8",
+    )
+    original_bytes = fixture.source_path.read_bytes()
+    fixture.sync_upload_hash()
+    fixture.gateway.set_response(
+        ModelOperation.UNDERSTAND,
+        intent_payload(
+            file_ids=(fixture.file_id,),
+            task_kinds=("convert",),
+            selected_role="conversion_input",
+            conversion_targets=[
+                {"source_format": "csv", "target_format": "xlsx"},
+            ],
+        ),
+    )
+
+    result = await fixture.runner.run_once()
+
+    assert result.turn_status is TurnStatus.WARNING
+    assert fixture.source_path.read_bytes() == original_bytes
+    with fixture.database.sessions() as session:
+        artifact = session.scalar(select(Artifact))
+        job = session.scalar(select(Job))
+        assert artifact is not None
+        assert job is not None
+        assert job.warning_codes_json == ["CSV_TYPES_INFERRED_AS_TEXT"]
+    assert artifact.format == "xlsx"
+    assert artifact.state == "published"
+    assert job.result_artifact_id == artifact.id
+    assert job.result_group_id is None
+    output_path = fixture.database.settings.data_dir / artifact.relative_path
+    workbook = openpyxl.load_workbook(output_path, data_only=False)
+    assert workbook.sheetnames == ["Data"]
+    assert workbook["Data"]["A2"].value == "Alice"
+    workbook.close()
+
+
+@pytest.mark.asyncio
+async def test_worker_exports_every_xlsx_sheet_as_ordered_csv_group(
+    tmp_path: Path,
+) -> None:
+    fixture = make_worker_env(
+        tmp_path,
+        file_name="book.xlsx",
+        file_format="xlsx",
+        instruction="将每个工作表导出为 CSV",
+    )
+    workbook = openpyxl.Workbook()
+    sales = workbook.active
+    assert sales is not None
+    sales.title = "Sales"
+    sales.append(["name", "amount"])
+    sales.append(["Alice", 10])
+    ops = workbook.create_sheet("Ops")
+    ops.append(["name", "amount"])
+    ops.append(["Bob", 20])
+    empty = workbook.create_sheet("Empty")
+    empty.cell(row=1, column=1, value=None)
+    workbook.save(fixture.source_path)
+    workbook.close()
+    original_bytes = fixture.source_path.read_bytes()
+    fixture.sync_upload_hash()
+    fixture.gateway.set_response(
+        ModelOperation.UNDERSTAND,
+        intent_payload(
+            file_ids=(fixture.file_id,),
+            task_kinds=("convert",),
+            selected_role="conversion_input",
+            conversion_targets=[
+                {"source_format": "xlsx", "target_format": "csv"},
+            ],
+        ),
+    )
+
+    result = await fixture.runner.run_once()
+
+    assert result.turn_status is TurnStatus.WARNING
+    assert fixture.source_path.read_bytes() == original_bytes
+    with fixture.database.sessions() as session:
+        group = session.scalar(select(ResultGroup))
+        job = session.scalar(select(Job))
+        artifacts = session.scalars(select(Artifact)).all()
+        assert group is not None
+        assert job is not None
+        manifest_ids = [
+            item["artifact_id"] for item in group.manifest_json["files"]
+        ]
+        by_id = {artifact.id: artifact for artifact in artifacts}
+        ordered = [by_id[artifact_id] for artifact_id in manifest_ids]
+        archive = DeliveryService(
+            session,
+            fixture.database.settings,
+        ).result_group_archive(UUID(group.id))
+    assert job.result_group_id == group.id
+    assert job.result_artifact_id is None
+    assert job.current_artifact_id == manifest_ids[0]
+    assert "EMPTY_SHEET:Empty" in job.warning_codes_json
+    assert [artifact.format for artifact in ordered] == ["csv", "csv", "csv"]
+    assert [artifact.metadata_json["file_name"] for artifact in ordered] == [
+        "Sales.csv",
+        "Ops.csv",
+        "Empty.csv",
+    ]
+    output_dir = fixture.database.settings.data_dir
+    assert (output_dir / ordered[0].relative_path).read_text(
+        encoding="utf-8",
+    ) == "name,amount\nAlice,10\n"
+    assert (output_dir / ordered[1].relative_path).read_text(
+        encoding="utf-8",
+    ) == "name,amount\nBob,20\n"
+    assert (output_dir / ordered[2].relative_path).read_text(
+        encoding="utf-8",
+    ) == '""\n'
+    with zipfile.ZipFile(archive.path) as zip_file:
+        manifest = json.loads(zip_file.read("manifest.json"))
+        assert [item["name"] for item in manifest["files"]] == [
+            "Sales.csv",
+            "Ops.csv",
+            "Empty.csv",
+        ]
+        assert zip_file.read("Sales.csv") == b"name,amount\nAlice,10\n"
 
 
 @pytest.mark.asyncio

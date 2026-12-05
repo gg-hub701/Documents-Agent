@@ -28,6 +28,17 @@ def test_parse_csv_document_detects_semicolon_dialect() -> None:
     assert document.column_names == ("id", "name")
 
 
+def test_parse_csv_document_defaults_to_comma_for_single_column() -> None:
+    document = parse_csv_document("name\nAlice\nBob\n")
+
+    assert document.dialect.delimiter == ","
+    assert document.column_names == ("name",)
+    assert [record.values for record in document.records] == [
+        ("Alice",),
+        ("Bob",),
+    ]
+
+
 def test_parse_csv_document_accepts_spaces_after_delimiters() -> None:
     document = parse_csv_document(
         '"Name", "Team"\r\n"Alice", "BAL"\r\n"Bob", "SF"\r\n',

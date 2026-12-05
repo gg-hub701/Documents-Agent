@@ -205,6 +205,10 @@ def _detect_dialect(text: str) -> _CsvDialectSpec:
             delimiter: sample.count(delimiter) for delimiter in _SUPPORTED_DELIMITERS
         }
         viable = [delimiter for delimiter, count in candidates.items() if count > 0]
+        if not viable:
+            # A valid CSV may contain a single column, so no delimiter is
+            # present. Comma is the RFC 4180 default.
+            return _CsvDialectSpec(delimiter=",", quotechar='"')
         if len(viable) != 1:
             raise CsvDialectUncertainError(
                 "无法确定 CSV 分隔符",

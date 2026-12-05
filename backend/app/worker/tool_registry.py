@@ -41,6 +41,12 @@ class ResolvedInput:
 
 
 @dataclass(frozen=True, slots=True)
+class ToolOutput:
+    path: Path
+    label: str
+
+
+@dataclass(frozen=True, slots=True)
 class ToolContext:
     request: JobExecutionRequest
     tool_name: str
@@ -60,6 +66,7 @@ class ToolResult:
     snapshot: DocumentSnapshot | None = None
     output_path: Path | None = None
     output_format: SupportedFormat | None = None
+    outputs: tuple[ToolOutput, ...] = ()
     warnings: tuple[str, ...] = ()
     error_code: str | None = None
     error_message: str | None = None
