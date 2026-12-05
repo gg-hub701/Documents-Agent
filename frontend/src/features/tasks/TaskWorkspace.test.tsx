@@ -129,8 +129,9 @@ describe('T14 task workspace', () => {
 
     expect(await screen.findByText(activeTask.title)).toBeTruthy();
     expect(screen.getByText(finishedTask.title)).toBeTruthy();
-    expect(screen.getByText('正在处理')).toBeTruthy();
-    expect(screen.getByText('已完成')).toBeTruthy();
+    // 左侧任务列表不再展示任务状态
+    expect(screen.queryByText('正在处理')).toBeNull();
+    expect(screen.queryByText('已完成')).toBeNull();
 
     fireEvent.click(screen.getByRole('radio', { name: '已结束' }));
 

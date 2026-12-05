@@ -6,7 +6,6 @@ import {
   MinusCircleOutlined,
   StopOutlined,
   SyncOutlined,
-  WarningOutlined,
 } from '@ant-design/icons';
 import type { ReactNode } from 'react';
 
@@ -73,9 +72,9 @@ const JOB_STATUS_META: Record<JobStatus, JobStatusMeta> = {
     icon: <CheckCircleFilled />,
   },
   warning: {
-    label: '已完成（有警告）',
-    tone: 'warning',
-    icon: <WarningOutlined />,
+    label: '已完成',
+    tone: 'success',
+    icon: <CheckCircleFilled />,
   },
   failed: {
     label: '失败',

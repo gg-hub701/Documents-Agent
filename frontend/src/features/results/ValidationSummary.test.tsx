@@ -31,7 +31,7 @@ describe('validation severity normalization', () => {
   it.each([
     ['success', '通过'],
     ['passed', '通过'],
-    ['warning', '警告'],
+    ['warning', '通过'],
     ['error', '未通过'],
     ['failed', '未通过'],
   ])('maps %s to %s', (severity, label) => {

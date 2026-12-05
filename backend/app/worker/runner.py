@@ -27,6 +27,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.agent.orchestrator import JobPlanEntry, TurnOrchestrator, TurnPlanResult
+from app.agent.report import TurnReportService
 from app.api.schemas.events import (
     ClarificationRequiredEventData,
     JobBlockedEventData,
@@ -130,6 +131,11 @@ class WorkerRunner:
         self._capabilities = capabilities
         self._limits = limits
         self._executor = executor
+        self._reports = TurnReportService(
+            session_factory=session_factory,
+            gateway=gateway,
+            clock=clock,
+        )
         self._idle_sleep_seconds = idle_sleep_seconds
         self._heartbeat_interval_seconds = (
             heartbeat_interval_seconds
@@ -165,7 +171,7 @@ class WorkerRunner:
         try:
             return await self._run_claimed(claimed, recovered)
         except DomainError as exc:
-            return self._fail(
+            return await self._fail(
                 claimed,
                 recovered,
                 exc.code.value,
@@ -174,7 +180,7 @@ class WorkerRunner:
             )
         except Exception as exc:  # noqa: BLE001 - the worker must never die silently
             _log.exception("worker cycle failed")
-            return self._fail(claimed, recovered, "TOOL_FAILED", str(exc))
+            return await self._fail(claimed, recovered, "TOOL_FAILED", str(exc))
 
     async def run_forever(self, *, max_cycles: int | None = None) -> None:
         cycles = 0
@@ -195,7 +201,12 @@ class WorkerRunner:
         recovered: tuple[RecoveredTask, ...],
     ) -> WorkerCycleResult:
         if claimed.turn_id is None:
-            return self._fail(claimed, recovered, "TASK_NOT_READY", "任务缺少当前轮次")
+            return await self._fail(
+                claimed,
+                recovered,
+                "TASK_NOT_READY",
+                "任务缺少当前轮次",
+            )
 
         self._emit_started(claimed)
         try:
@@ -228,7 +239,7 @@ class WorkerRunner:
                 executed_job_ids=executed,
                 error="LEASE_LOST: 任务租约已失效，停止调度",
             )
-        turn_status, task_status = self._finish(claimed)
+        turn_status, task_status = await self._finish(claimed)
         self._lease.release(claimed.task_id)
         return WorkerCycleResult(
             recovered=recovered,
@@ -522,7 +533,33 @@ class WorkerRunner:
             )
             session.commit()
 
-    def _finish(self, claimed: ClaimedTask) -> tuple[TurnStatus, TaskStatus]:
+    async def _finish(
+        self,
+        claimed: ClaimedTask,
+    ) -> tuple[TurnStatus, TaskStatus]:
+        """Aggregate the turn, write the run report, then close the turn.
+
+        The report is persisted before ``turn.finished``/``task.finished`` are
+        emitted so a single client refetch already contains it. Report failures
+        never change the aggregated outcome.
+        """
+
+        turn_status, task_status = self._aggregate(claimed)
+        if turn_status not in TERMINAL_TURN_STATUSES:
+            return turn_status, task_status
+        try:
+            await self._await_with_heartbeat(
+                claimed.task_id,
+                partial(self._write_report, claimed, turn_status),
+            )
+        except LeaseLostError:
+            _log.warning("lease lost while writing the turn report")
+        except Exception:  # noqa: BLE001 - never let the report mask the outcome
+            _log.exception("turn report generation failed")
+        self._close_turn(claimed, turn_status, task_status)
+        return turn_status, task_status
+
+    def _aggregate(self, claimed: ClaimedTask) -> tuple[TurnStatus, TaskStatus]:
         now = self._clock.now()
         assert claimed.turn_id is not None
         with self._session_factory() as session:
@@ -537,7 +574,9 @@ class WorkerRunner:
                 turn_id=claimed.turn_id,
                 updates=updates,
             )
-            statuses = [job.status for job in read_turn_jobs(session, claimed.turn_id)]
+            statuses = [
+                job.status for job in read_turn_jobs(session, claimed.turn_id)
+            ]
             turn_status = aggregate_turn_status(
                 statuses,
                 awaiting_executor=self._executor is None,
@@ -545,20 +584,50 @@ class WorkerRunner:
             task_status = aggregate_task_status(turn_status)
             if turn is not None:
                 turn.status = turn_status.value
-                if turn_status not in TERMINAL_TURN_STATUSES:
-                    turn.finished_at = None
-                else:
-                    turn.finished_at = now
-            task.status = task_status.value
+            # Keep the task lease-active until the report has been written;
+            # ``_close_turn`` persists the terminal task status afterwards.
+            task.status = (
+                TaskStatus.RUNNING.value
+                if turn_status in TERMINAL_TURN_STATUSES
+                else task_status.value
+            )
             task.aggregate_json = aggregate_counts(statuses)
             task.updated_at = now
-            if turn_status not in TERMINAL_TURN_STATUSES:
-                # Nothing finished yet: the turn stays schedulable and no
-                # closing events are emitted, so a waiting turn cannot spam
-                # turn.finished/task.finished on every worker poll.
-                session.commit()
-                return turn_status, task_status
+            session.commit()
+            return turn_status, task_status
+
+    async def _write_report(
+        self,
+        claimed: ClaimedTask,
+        turn_status: TurnStatus,
+    ) -> None:
+        if claimed.turn_id is None:
+            return
+        await self._reports.write_turn_report(
+            task_id=claimed.task_id,
+            turn_id=claimed.turn_id,
+            turn_status=turn_status,
+        )
+
+    def _close_turn(
+        self,
+        claimed: ClaimedTask,
+        turn_status: TurnStatus,
+        task_status: TaskStatus,
+    ) -> None:
+        now = self._clock.now()
+        assert claimed.turn_id is not None
+        with self._session_factory() as session:
+            task = session.get(Task, claimed.task_id)
+            turn = session.get(TaskTurn, claimed.turn_id)
+            if task is None:
+                return
+            if turn is not None:
+                turn.status = turn_status.value
+                turn.finished_at = now
+            task.status = task_status.value
             task.finished_at = now
+            task.updated_at = now
             append_event(
                 session,
                 task_id=task.id,
@@ -582,7 +651,6 @@ class WorkerRunner:
                 created_at=now,
             )
             session.commit()
-            return turn_status, task_status
 
     def _emit_plan(
         self,
@@ -724,7 +792,7 @@ class WorkerRunner:
                 created_at=now,
             )
 
-    def _fail(
+    async def _fail(
         self,
         claimed: ClaimedTask,
         recovered: tuple[RecoveredTask, ...],
@@ -737,19 +805,44 @@ class WorkerRunner:
         with self._session_factory() as session:
             task = session.get(Task, claimed.task_id)
             if task is not None:
-                task.status = TaskStatus.FAILED.value
                 task.updated_at = now
-                task.finished_at = now
                 if claimed.turn_id is not None:
                     turn = session.get(TaskTurn, claimed.turn_id)
                     if turn is not None:
                         turn.status = TurnStatus.FAILED.value
-                        turn.finished_at = now
                         turn.error_json = {
                             "code": code,
                             "message": message,
                             "details": details or {},
                         }
+                session.commit()
+
+        if claimed.turn_id is not None:
+            try:
+                await self._await_with_heartbeat(
+                    claimed.task_id,
+                    partial(
+                        self._write_failure_report,
+                        claimed,
+                        code,
+                        message,
+                    ),
+                )
+            except LeaseLostError:
+                _log.warning("lease lost while writing failure report")
+            except Exception:  # noqa: BLE001 - keep the original failure
+                _log.exception("failure report generation failed")
+
+        with self._session_factory() as session:
+            task = session.get(Task, claimed.task_id)
+            if task is not None:
+                task.status = TaskStatus.FAILED.value
+                task.finished_at = now
+                task.updated_at = now
+                if claimed.turn_id is not None:
+                    turn = session.get(TaskTurn, claimed.turn_id)
+                    if turn is not None:
+                        turn.finished_at = now
                     append_event(
                         session,
                         task_id=task.id,
@@ -758,7 +851,9 @@ class WorkerRunner:
                         event_type="task.finished",
                         severity="error",
                         message=message,
-                        data=TaskFinishedEventData(task_status=TaskStatus.FAILED),
+                        data=TaskFinishedEventData(
+                            task_status=TaskStatus.FAILED,
+                        ),
                         created_at=now,
                     )
                 session.commit()
@@ -769,6 +864,22 @@ class WorkerRunner:
             turn_status=TurnStatus.FAILED,
             task_status=TaskStatus.FAILED,
             error=f"{code}: {message}",
+        )
+
+    async def _write_failure_report(
+        self,
+        claimed: ClaimedTask,
+        code: str,
+        message: str,
+    ) -> None:
+        if claimed.turn_id is None:
+            return
+        await self._reports.write_turn_report(
+            task_id=claimed.task_id,
+            turn_id=claimed.turn_id,
+            turn_status=TurnStatus.FAILED,
+            failure_code=code,
+            failure_message=message,
         )
 
     async def _sleep_idle(self) -> None:

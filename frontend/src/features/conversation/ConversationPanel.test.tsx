@@ -279,7 +279,7 @@ describe('T23 conversation panel', () => {
     ).toBeTruthy();
     expect(
       within(screen.getByLabelText('第 2 轮')).getByText(
-        '已完成（有警告）',
+        '已完成',
       ),
     ).toBeTruthy();
   });

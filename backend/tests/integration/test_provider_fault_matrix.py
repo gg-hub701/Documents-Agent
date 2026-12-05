@@ -43,6 +43,9 @@ CALLS: dict[ModelOperation, OperationCall] = {
         {"instruction": "生成"}, Output
     ),
     ModelOperation.VISION: lambda gateway: gateway.vision([b"image"], "读取", Output),
+    ModelOperation.REPORT: lambda gateway: gateway.report(
+        {"instruction": "运行报告"}, Output
+    ),
 }
 
 

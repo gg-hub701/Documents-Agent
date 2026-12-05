@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
+from app.agent.report import REPORT_MESSAGE_KIND
 from app.api.schemas.tasks import JobStatus, TaskStatus, TurnStatus
 from app.infrastructure.db.models.artifact import Artifact
 from app.infrastructure.db.models.event import ExecutionEvent
@@ -831,9 +832,20 @@ async def test_read_task_end_to_end_publishes_answer_but_no_artifact(
         ).all()
         attempts = session.scalars(select(JobAttempt)).all()
         job = session.scalars(select(Job).where(Job.task_id == task_id)).one()
-    answers = [row for row in messages if row.role == "assistant"]
+    answers = [
+        row
+        for row in messages
+        if row.role == "assistant"
+        and row.metadata_json.get("kind") != REPORT_MESSAGE_KIND
+    ]
+    reports = [
+        row
+        for row in messages
+        if row.metadata_json.get("kind") == REPORT_MESSAGE_KIND
+    ]
     assert len(answers) == 1
     assert "[notes.txt line:1-" in answers[0].content
+    assert len(reports) == 1
     assert len(validations) == 1
     assert validations[0].artifact_id is None
     assert artifacts == []
