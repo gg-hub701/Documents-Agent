@@ -72,6 +72,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/capabilities/tools": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Tools */
+        get: operations["list_tools_api_v1_capabilities_tools_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/result-groups/{result_group_id}/download": {
         parameters: {
             query?: never;
@@ -1283,6 +1300,29 @@ export interface components {
             /** Value */
             value: string;
         };
+        /** ToolCapabilities */
+        ToolCapabilities: {
+            /** Items */
+            items: components["schemas"]["ToolCapabilityItem"][];
+            /** Version */
+            version: number;
+        };
+        /** ToolCapabilityItem */
+        ToolCapabilityItem: {
+            /** Deliverable */
+            deliverable: boolean;
+            /** Description */
+            description: string;
+            /** Input Formats */
+            input_formats?: components["schemas"]["SupportedFormat"][];
+            job_type: components["schemas"]["JobType"];
+            /** Name */
+            name: string;
+            /** Output Formats */
+            output_formats?: components["schemas"]["SupportedFormat"][];
+            /** Version */
+            version: number;
+        };
         /** ToolFinishedEvent */
         ToolFinishedEvent: {
             data: components["schemas"]["ToolFinishedEventData"];
@@ -1646,6 +1686,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConversionCapabilities"];
+                };
+            };
+        };
+    };
+    list_tools_api_v1_capabilities_tools_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolCapabilities"];
                 };
             };
         };

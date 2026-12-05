@@ -3008,6 +3008,81 @@
         "title": "TextEncodingPreflight",
         "type": "object"
       },
+      "ToolCapabilities": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ToolCapabilityItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "items"
+        ],
+        "title": "ToolCapabilities",
+        "type": "object"
+      },
+      "ToolCapabilityItem": {
+        "additionalProperties": false,
+        "properties": {
+          "deliverable": {
+            "title": "Deliverable",
+            "type": "boolean"
+          },
+          "description": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Description",
+            "type": "string"
+          },
+          "input_formats": {
+            "items": {
+              "$ref": "#/components/schemas/SupportedFormat"
+            },
+            "title": "Input Formats",
+            "type": "array"
+          },
+          "job_type": {
+            "$ref": "#/components/schemas/JobType"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "output_formats": {
+            "items": {
+              "$ref": "#/components/schemas/SupportedFormat"
+            },
+            "title": "Output Formats",
+            "type": "array"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "version",
+          "job_type",
+          "description",
+          "deliverable"
+        ],
+        "title": "ToolCapabilityItem",
+        "type": "object"
+      },
       "ToolFinishedEvent": {
         "additionalProperties": false,
         "properties": {
@@ -3875,6 +3950,27 @@
           }
         },
         "summary": "List Conversions",
+        "tags": [
+          "capabilities"
+        ]
+      }
+    },
+    "/api/v1/capabilities/tools": {
+      "get": {
+        "operationId": "list_tools_api_v1_capabilities_tools_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolCapabilities"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Tools",
         "tags": [
           "capabilities"
         ]

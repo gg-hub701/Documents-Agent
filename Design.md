@@ -1784,7 +1784,39 @@ pnpm --dir frontend dev
 
 只使用一个用户可见入口，不要求用户手动打开多个终端。
 
-### 17.3 数据目录
+### 17.3 工具注册表与执行器
+
+`backend/app/tools/` 把仓库既有的读取、转换、生成与图片合成能力包装成 Tool Registry 中的受控工具，Worker 通过这些工具执行 Job，不直接调用内部函数，也不接受文件路径。
+
+已注册工具（`default_tool_registry()`）：
+
+| 工具 | 版本 | 服务的 Job 类型 | 说明 |
+| --- | --- | --- | --- |
+| `document.read` | 1 | `read` | 只读 `txt/md/csv`，委派给 `ReadJobExecutor` |
+| `document.convert` | 1 | `convert` | 走 `default_conversion_registry()` 的格式对，Office 经 COM 转换 |
+| `document.generate` | 1 | `generate_from_scratch` | 由 `generation_spec` 生成 `docx/xlsx/pptx/md` |
+| `image.compose` | 1 | `image_compose` | 多图合成为 `pdf/docx/pptx` |
+| `document.edit` | 1 | `edit` | 已注册，但执行计划尚未接入，调用会显式失败 |
+| `template.generate` | 1 | `template_generate` | 已注册，但字段映射尚未接入，调用会显式失败 |
+
+执行流程：
+
+1. Worker 领取 Job 后把 `execution_spec` 交给 `ToolJobExecutor`，按 `tool` 字段取注册项并校验 `job_type` 是否匹配。
+2. 输入按 `frozen_inputs` 解析为上传文件或已发布产物，逐条比对 SHA-256。
+3. 输入复制到 `data/tasks/<task>/work/<job>/input-<i>.<format>` 后再交给转换或生成引擎，避免引擎从无扩展名的 staging 文件名推断格式。
+4. 产物先写 `out/<job>/`，再由 `publishing.publish_artifact()` 原子移动到 `data/tasks/<task>/artifacts/`，写入 `ResultGroup`、`Artifact`，回写 `Job.result_artifact_id` 并追加 `artifact.ready` 事件。
+5. 每次调用写一条 `ToolInvocation`（`document.read` 由读取执行器自己记录）。
+
+运行 Worker：
+
+```text
+uv run python -m app.worker            # 常驻
+uv run python -m app.worker --once     # 领取并执行一轮，便于本地联调
+```
+
+`--once` 在没有可执行 Job 时返回空结果，可用于冒烟测试。
+
+### 17.4 数据目录
 
 ```text
 data/
@@ -1886,7 +1918,7 @@ MVP 至少记录：
 | PDF 读取 | 6.5、7.2 |
 | 综合验证和 2 轮修复 | 5.8、10.16、15 |
 | 预览和下载 | 6.12、9.8、12.2、12.6 |
-| 本地持久化与删除 | 8.5、10、13.5、17.3 |
+| 本地持久化与删除 | 8.5、10、13.5、17.4 |
 | SSE 时间线、DAG 和用户友好诊断 | 8.4、9.7、12.4、12.6、18.3 |
 | 隐私、文本/图片/模板安全与路径隔离 | 5.7、8.6、13、14 |
 | 性能、DAG 恢复与依赖一致性 | 5.5、5.9、8.3、16 |
