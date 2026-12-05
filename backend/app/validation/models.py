@@ -47,6 +47,7 @@ class ValidationCheck:
 class ValidationContext:
     path: Path
     file_format: SupportedFormat
+    source_path: Path | None = None
     workspace_root: Path | None = None
     expected: dict[str, object] = field(default_factory=dict[str, object])
     template_markers: tuple[str, ...] = ("{{", "}}")

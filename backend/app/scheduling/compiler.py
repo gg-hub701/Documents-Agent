@@ -154,6 +154,10 @@ class PlanCompiler:
     def _read_job(self, request: CompileInput, kinds: set[TaskKind]) -> PlanJob | None:
         if TaskKind.READ not in kinds:
             return None
+        if TaskKind.EDIT in kinds:
+            # Reading is auxiliary for edit tasks; the edit handler already
+            # receives a source snapshot.
+            return None
         selected = request.base_files or request.files
         if not selected:
             raise PlanValidationError(

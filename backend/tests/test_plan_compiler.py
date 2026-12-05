@@ -56,6 +56,21 @@ def test_read_intent_compiles_to_a_single_deliverable_free_job() -> None:
     assert plan.depths["read-1"] == 0
 
 
+def test_read_is_auxiliary_when_the_same_turn_also_edits() -> None:
+    deck = profile(name="deck.pptx", file_format="pptx")
+    plan = _compile(
+        intent_payload(
+            file_ids=(deck.file_id,),
+            task_kinds=("read", "edit"),
+            outputs=[{"label": "edited.pptx", "format": "pptx"}],
+        ),
+        _roles(deck),
+        (deck,),
+    )
+
+    assert plan.order == ("edit-1",)
+
+
 def test_pdf_generation_splits_into_generate_then_convert() -> None:
     payload = intent_payload(
         task_kinds=("generate_from_scratch",),
