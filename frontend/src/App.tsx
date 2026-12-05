@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -88,9 +88,14 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
   const setActiveView = useShellStore((state) => state.setActiveView);
   const selectArtifact = usePreviewStore((state) => state.selectArtifact);
   const setPreviewView = usePreviewStore((state) => state.setView);
+  const selectedArtifactId = usePreviewStore(
+    (state) => state.selectedArtifactId,
+  );
   const eventConnection = useTaskEvents(taskId);
   const content = VIEW_CONTENT[activeView];
   const [uploadIds, setUploadIds] = useState<string[]>([]);
+  const [canvasOpen, setCanvasOpen] = useState(false);
+  const autoOpenedTask = useRef<string | null>(null);
   const uploadItemsChanged = useCallback((items: UploadItem[]) => {
     setUploadIds(
       items
@@ -109,14 +114,52 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
   });
   const pageTitle =
     taskQuery.data?.title ?? (taskId ? '任务工作台' : '新建任务');
+  const artifactCount = taskQuery.data?.artifacts?.length ?? 0;
+
+  // 换任务时收起画布，避免上一个任务的产物留在画面上。
+  useEffect(() => {
+    setCanvasOpen(false);
+  }, [taskId]);
+
+  // 任务首次出现产物时自动展开画布（每个任务只自动展开一次）。
+  // 窄屏不自动展开：画布在那里是覆盖式浮层，一进来就盖住对话没有好处。
+  useEffect(() => {
+    if (!taskId || artifactCount === 0) return;
+    if (
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(max-width: 1099px)').matches
+    ) {
+      return;
+    }
+    if (autoOpenedTask.current === taskId) return;
+    autoOpenedTask.current = taskId;
+    setCanvasOpen(true);
+  }, [artifactCount, taskId]);
+
+  // 点击对话里的产物即打开画布。
+  useEffect(() => {
+    if (selectedArtifactId) setCanvasOpen(true);
+  }, [selectedArtifactId]);
+
+  useEffect(() => {
+    if (!canvasOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setCanvasOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canvasOpen]);
 
   return (
     <AppShell
+      canvasOpen={canvasOpen}
       sidebar={<TaskSidebar selectedTaskId={taskId} uploadIds={uploadIds} />}
-      center={
+      topbar={
         <>
-          <div className="panel-header">
-            <h1 className="panel-title">{pageTitle}</h1>
+          <div className="topbar__crumb">
+            <h1 className="panel-title" title={pageTitle}>
+              {pageTitle}
+            </h1>
             {taskQuery.data ? (
               <span className="task-header-status">
                 <TaskStatusLabel status={taskQuery.data.status} />
@@ -133,15 +176,36 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
                 </span>
               </span>
             ) : null}
-            <Segmented
-              className="workspace-switcher"
-              options={VIEW_OPTIONS}
-              value={activeView}
-              onChange={(value) => {
-                if (isWorkspaceView(value)) setActiveView(value);
-              }}
-            />
           </div>
+          <Segmented
+            className="workspace-switcher"
+            options={VIEW_OPTIONS}
+            value={activeView}
+            onChange={(value) => {
+              if (isWorkspaceView(value)) setActiveView(value);
+            }}
+          />
+          {taskId ? (
+            <Button
+              type="text"
+              className={
+                canvasOpen
+                  ? 'canvas-toggle canvas-toggle--on'
+                  : 'canvas-toggle'
+              }
+              aria-pressed={canvasOpen}
+              onClick={() => setCanvasOpen((open) => !open)}
+            >
+              结果
+              {artifactCount > 0 ? (
+                <span className="canvas-toggle__count">{artifactCount}</span>
+              ) : null}
+            </Button>
+          ) : null}
+        </>
+      }
+      center={
+        <>
           <div
             className={
               taskId && activeView === 'conversation'
@@ -195,6 +259,7 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
                   onViewResults={(artifactId) => {
                     selectArtifact(artifactId);
                     setPreviewView('result');
+                    setCanvasOpen(true);
                   }}
                   dock={
                     listBaselineCandidates(taskQuery.data).length > 0 ? (
@@ -229,9 +294,7 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
           </div>
         </>
       }
-      right={
-        <ResultsPanel taskId={taskId} />
-      }
+      canvas={<ResultsPanel taskId={taskId} />}
     />
   );
 }

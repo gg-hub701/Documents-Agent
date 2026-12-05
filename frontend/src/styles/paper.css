@@ -660,7 +660,7 @@
  * 4. 右栏：结果与验证
  * ============================================================ */
 
-.right-panel .panel-header {
+.canvas .panel-header {
   background: var(--color-surface-2);
   border-bottom: 1px solid var(--color-border);
 }
@@ -1007,27 +1007,27 @@
  * ============================================================ */
 
 @media (max-width: 959px) {
-  /* 窄屏：标题独占一行，视图切换另起一行，避免与标题挤在一起 */
-  .panel-header {
-    flex: 0 0 auto;
+  /* 窄屏：顶栏只留任务名、切换与结果入口，画布变整屏浮层 */
+  .topbar {
+    gap: 8px;
+    padding: 0 14px;
+  }
+
+  .topbar .panel-title {
+    font-size: 14px;
+    line-height: 1.5;
+  }
+
+  .topbar .workspace-switcher {
+    font-size: 12px;
+  }
+
+  .canvas .panel-header {
     flex-wrap: wrap;
-    align-content: center;
     height: auto;
     min-height: var(--header-h);
     row-gap: 8px;
     padding: 10px 16px 12px;
-  }
-
-  .panel-title {
-    flex: 1 1 auto;
-    font-size: 14.5px;
-    line-height: 1.6;
-  }
-
-  .workspace-switcher {
-    order: 3;
-    width: 100%;
-    margin-left: 0;
   }
 
   .panel-content {
@@ -1149,19 +1149,56 @@
   color: var(--color-text-muted);
 }
 
-.right-panel .ant-empty {
+.canvas .ant-empty {
   margin: 0;
   padding: 56px 24px;
 }
 
-.right-panel .ant-empty-image {
+.canvas .ant-empty-image {
   height: 28px;
   margin-bottom: 10px;
   opacity: .45;
 }
 
-.right-panel .ant-empty-description {
+.canvas .ant-empty-description {
   font-size: 12px;
   line-height: 1.8;
   color: var(--color-text-muted);
+}
+
+/* ============================================================
+ * 8. 滚动条：细、浅、不打断纸面
+ * ============================================================ */
+
+.conversation__scroller,
+.panel-content,
+.canvas,
+.sidebar,
+.task-sidebar__list {
+  scrollbar-color: color-mix(in srgb, var(--color-text) 16%, transparent) transparent;
+  scrollbar-width: thin;
+}
+
+.conversation__scroller::-webkit-scrollbar,
+.panel-content::-webkit-scrollbar,
+.canvas::-webkit-scrollbar,
+.sidebar::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.conversation__scroller::-webkit-scrollbar-thumb,
+.panel-content::-webkit-scrollbar-thumb,
+.canvas::-webkit-scrollbar-thumb,
+.sidebar::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-text) 18%, transparent);
+  background-clip: content-box;
+}
+
+.conversation__scroller::-webkit-scrollbar-track,
+.panel-content::-webkit-scrollbar-track,
+.canvas::-webkit-scrollbar-track {
+  background: transparent;
 }
