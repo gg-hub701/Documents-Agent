@@ -93,3 +93,21 @@
 - [x] Run frontend template/conversation tests.
 - [x] Run frontend typecheck, lint, and build.
 - [x] Review the final diff for unrelated changes.
+
+### Task 5: Persist and announce inspections at task creation
+
+**Files:**
+- Modify: `backend/app/application/tasks.py`
+- Modify: `backend/app/application/template_inspections.py`
+- Modify: `backend/app/templates/generator.py`
+- Modify: `backend/app/templates/parser.py`
+- Modify: `backend/tests/test_template_inspections_api.py`
+
+**Interfaces:**
+- Produces: one persisted `TemplateInspection` per likely Office template
+- Produces: a matching `template.diagnosed` event with the inspection ID
+
+- [x] Write an API test proving task creation persists an inspection and event.
+- [x] Run the test and confirm no inspection exists.
+- [x] Inspect likely Office templates during task creation and append the diagnosis event.
+- [x] Re-run the API test.

@@ -1,18 +1,40 @@
 from __future__ import annotations
 
-from typing import Any, cast
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Literal, cast
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.schemas.events import TemplateDiagnosedEventData
 from app.api.schemas.templates import (
     TemplateDataSourceView,
     TemplateDiagnosticView,
     TemplateFieldMappingView,
     TemplateInspectionDetail,
 )
-from app.infrastructure.db.models.upload import TemplateInspection, UploadedFile
+from app.api.schemas.uploads import SupportedFormat, UploadPreflight
+from app.application.events import append_event
+from app.infrastructure.db.models.upload import (
+    TemplateInspection,
+    UploadedFile,
+)
+from app.templates.diagnostics import diagnose_template
+from app.templates.generator import required_field_names
+from app.templates.parser import inspect_template
+
+_OFFICE_TEMPLATE_FORMATS = {
+    SupportedFormat.DOCX,
+    SupportedFormat.XLSX,
+    SupportedFormat.PPTX,
+}
+_DATA_SOURCE_FORMATS = {
+    SupportedFormat.CSV,
+    SupportedFormat.XLSX,
+}
 
 
 class TemplateInspectionNotFoundError(LookupError):
@@ -63,3 +85,116 @@ class TemplateInspectionService:
                 for item in cast(list[Any], raw_sources)
             ],
         )
+
+
+def create_template_inspections(
+    session: Session,
+    *,
+    task_id: str,
+    turn_id: str,
+    workspace_root: Path,
+    uploaded_files: list[UploadedFile],
+    created_at: datetime | None = None,
+) -> list[TemplateInspection]:
+    """Inspect likely Office templates and persist their diagnostics."""
+
+    now = created_at or datetime.now(UTC)
+    template_files = [
+        uploaded
+        for uploaded in uploaded_files
+        if _is_template_candidate(uploaded)
+    ]
+    if not template_files:
+        return []
+
+    session.flush()
+    data_sources = [
+        {
+            "source_id": uploaded.id,
+            "label": uploaded.original_name,
+            "role": "data_source",
+        }
+        for uploaded in uploaded_files
+        if uploaded.format in {item.value for item in _DATA_SOURCE_FORMATS}
+        and uploaded not in template_files
+    ]
+    inspections: list[TemplateInspection] = []
+    for uploaded in template_files:
+        template_path = workspace_root / uploaded.stored_name
+        manifest = inspect_template(
+            template_path,
+            workspace_root,
+            template_format=SupportedFormat(uploaded.format),
+        )
+        diagnostics = diagnose_template(manifest)
+        status = _diagnosis_status(diagnostics)
+        inspection = TemplateInspection(
+            uploaded_file_id=uploaded.id,
+            format=uploaded.format,
+            engine_version=1,
+            status=status,
+            manifest_json={
+                "required_fields": sorted(required_field_names(manifest)),
+                "schema_version": manifest.schema_version,
+            },
+            diagnostics_json=[asdict(diagnostic) for diagnostic in diagnostics],
+            mapping_json={
+                "mappings": [],
+                "data_sources": data_sources,
+            },
+            created_at=now,
+            finished_at=now,
+        )
+        session.add(inspection)
+        session.flush()
+        append_event(
+            session,
+            task_id=task_id,
+            turn_id=turn_id,
+            job_id=None,
+            event_type="template.diagnosed",
+            severity=_diagnosis_severity(status),
+            message=f"模板诊断{_status_label(status)}",
+            data=TemplateDiagnosedEventData(
+                inspection_id=UUID(inspection.id),
+                status=status,
+            ),
+            created_at=now,
+        )
+        inspections.append(inspection)
+    return inspections
+
+
+def _is_template_candidate(uploaded: UploadedFile) -> bool:
+    try:
+        file_format = SupportedFormat(uploaded.format)
+        preflight = UploadPreflight.model_validate(uploaded.preflight_json)
+    except ValueError:
+        return False
+    return file_format in _OFFICE_TEMPLATE_FORMATS and preflight.template_candidate
+
+
+def _diagnosis_status(
+    diagnostics: tuple[Any, ...],
+) -> Literal["succeeded", "warning", "blocked"]:
+    if any(item.blocks_generation for item in diagnostics):
+        return "blocked"
+    if any(item.severity == "warning" for item in diagnostics):
+        return "warning"
+    return "succeeded"
+
+
+def _diagnosis_severity(status: str) -> str:
+    if status == "blocked":
+        return "error"
+    if status == "warning":
+        return "warning"
+    return "info"
+
+
+def _status_label(status: str) -> str:
+    if status == "blocked":
+        return "未通过"
+    if status == "warning":
+        return "有警告"
+    return "通过"

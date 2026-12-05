@@ -6,10 +6,12 @@ from alembic import command
 from alembic.config import Config
 from app.api.main import create_app
 from app.api.schemas.common import OfficeHealth
+from app.infrastructure.db.models.event import ExecutionEvent
 from app.infrastructure.db.models.task import Task
 from app.infrastructure.db.models.upload import TemplateInspection, Upload, UploadedFile
 from app.settings import AppSettings
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 
 def template_test_app(tmp_path: Path):
@@ -176,3 +178,58 @@ def test_template_inspection_detail_is_task_scoped(tmp_path: Path) -> None:
         ],
     }
     assert foreign_response.status_code == 404
+
+
+def test_task_creation_persists_and_announces_template_inspection(
+    tmp_path: Path,
+) -> None:
+    app = template_test_app(tmp_path)
+    fixture = (
+        Path(__file__).resolve().parents[2]
+        / "data"
+        / "fixture"
+        / "templates"
+        / "docx-template-v01.docx"
+    )
+
+    with TestClient(app) as client:
+        upload = client.post(
+            "/api/v1/uploads",
+            files={
+                "file": (
+                    fixture.name,
+                    fixture.read_bytes(),
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+            },
+        ).json()
+        task = client.post(
+            "/api/v1/tasks",
+            json={
+                "upload_ids": [upload["upload_id"]],
+                "instruction": "使用模板生成客户报告",
+            },
+        ).json()
+
+        with app.state.session_factory() as session:
+            inspection = session.scalars(
+                select(TemplateInspection)
+                .join(
+                    UploadedFile,
+                    UploadedFile.id == TemplateInspection.uploaded_file_id,
+                )
+                .where(UploadedFile.task_id == task["task_id"])
+            ).one()
+            event = session.scalars(
+                select(ExecutionEvent).where(
+                    ExecutionEvent.task_id == task["task_id"],
+                    ExecutionEvent.type == "template.diagnosed",
+                )
+            ).one()
+
+    assert inspection.status in {"succeeded", "warning", "blocked"}
+    assert inspection.diagnostics_json
+    assert event.payload_json == {
+        "inspection_id": inspection.id,
+        "status": inspection.status,
+    }

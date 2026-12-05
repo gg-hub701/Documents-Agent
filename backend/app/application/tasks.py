@@ -34,6 +34,7 @@ from app.api.schemas.tasks import (
 )
 from app.api.schemas.uploads import SupportedFormat, UploadedFileSummary, UploadStatus
 from app.application.events import append_event
+from app.application.template_inspections import create_template_inspections
 from app.infrastructure.db.models.artifact import Artifact, ResultGroup
 from app.infrastructure.db.models.event import ExecutionEvent
 from app.infrastructure.db.models.idempotency import IdempotencyKey
@@ -191,6 +192,14 @@ class TaskService:
                 created_at=now,
             )
             self._session.add_all([message, *uploaded_files])
+            create_template_inspections(
+                self._session,
+                task_id=str(task_id),
+                turn_id=str(turn_id),
+                workspace_root=self._settings.data_dir,
+                uploaded_files=uploaded_files,
+                created_at=now,
+            )
             if idempotency_key is not None:
                 self._session.add(
                     self._idempotency_record(

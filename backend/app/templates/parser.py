@@ -37,7 +37,12 @@ _MAX_XLSX_CELLS = 50_000
 _RELATIONSHIP_NS = 'http://schemas.openxmlformats.org/package/2006/relationships'
 
 
-def inspect_template(path: str | Path, workspace_root: str | Path) -> TemplateManifest:
+def inspect_template(
+    path: str | Path,
+    workspace_root: str | Path,
+    *,
+    template_format: SupportedFormat | None = None,
+) -> TemplateManifest:
     root = Path(workspace_root)
     candidate = Path(path)
     if not candidate.is_absolute():
@@ -48,21 +53,21 @@ def inspect_template(path: str | Path, workspace_root: str | Path) -> TemplateMa
         raise ValueError('template path is outside workspace') from exc
     if not source.is_file():
         raise FileNotFoundError(source)
-    template_format = _format_from_path(source)
-    if template_format not in _TEMPLATE_FORMATS:
-        raise ValueError(f'unsupported template format: {template_format.value}')
+    resolved_format = template_format or _format_from_path(source)
+    if resolved_format not in _TEMPLATE_FORMATS:
+        raise ValueError(f'unsupported template format: {resolved_format.value}')
 
     hash_before = _sha256(source)
-    if template_format is SupportedFormat.DOCX:
+    if resolved_format is SupportedFormat.DOCX:
         markers, issues = _scan_docx(source)
-    elif template_format is SupportedFormat.XLSX:
+    elif resolved_format is SupportedFormat.XLSX:
         markers, issues = _scan_xlsx(source)
     else:
         markers, issues = _scan_pptx(source)
     relationships = _read_external_relationships(source)
     if _sha256(source) != hash_before:
         raise RuntimeError('template changed during inspection')
-    return _finalize_manifest(template_format, hash_before, markers, issues, relationships)
+    return _finalize_manifest(resolved_format, hash_before, markers, issues, relationships)
 
 
 def _scan_text_markers(
