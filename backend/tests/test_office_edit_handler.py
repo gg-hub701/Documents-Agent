@@ -1,0 +1,196 @@
+# pyright: reportMissingTypeStubs=false, reportAttributeAccessIssue=false, reportOptionalMemberAccess=false, reportGeneralTypeIssues=false, reportArgumentType=false, reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+from uuid import uuid4
+
+import openpyxl
+import pytest
+from app.api.schemas.uploads import SupportedFormat
+from app.infrastructure.model_gateway.fake import FakeModelGateway
+from app.infrastructure.model_gateway.gateway import ModelOperation
+from app.infrastructure.office.gate import OfficeComGate
+from app.worker.executor import JobExecutionRequest
+from app.worker.office_edit import OfficeEditHandler
+from app.worker.tool_registry import ResolvedInput, ToolContext
+from docx import Document
+from pptx import Presentation
+
+
+def make_edit_context(
+    source: Path,
+    file_format: str,
+    gateway: FakeModelGateway,
+) -> ToolContext:
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    request = JobExecutionRequest(
+        task_id=str(uuid4()),
+        turn_id=str(uuid4()),
+        job_id=str(uuid4()),
+        plan_job_id="edit-1",
+        job_type="edit",
+        goal="按用户要求编辑文档",
+        artifact_slot="edit-1-output",
+        target_format=file_format,
+        execution_spec={
+            "tool": "document.edit",
+            "arguments": {
+                "output_label": f"edited.{file_format}",
+                "hard_constraints": [],
+            },
+        },
+        attempt_id=str(uuid4()),
+        frozen_inputs=(("upload", str(uuid4()), "source_file", digest),),
+    )
+    staged = source.parent / "staged"
+    staged.mkdir(exist_ok=True)
+    return ToolContext(
+        request=request,
+        tool_name="document.edit",
+        inputs=(
+            ResolvedInput(
+                kind="upload",
+                id=str(uuid4()),
+                format=SupportedFormat(file_format),
+                path=source,
+                sha256=digest,
+                role="source_file",
+                ordinal=0,
+                original_name=source.name,
+            ),
+        ),
+        data_dir=source.parent,
+        workspace_root=source.parent,
+        staged_dir=staged,
+        gateway=gateway,
+        office_gate=OfficeComGate(timeout_seconds=1, platform="linux"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_word_edit_plan_is_generated_and_applied(tmp_path: Path) -> None:
+    source = tmp_path / "source.docx"
+    document = Document()
+    document.add_paragraph("Old text")
+    document.save(source)
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.GENERATE_SPEC: {
+                "operations": [
+                    {
+                        "operation": "replace_paragraph",
+                        "locator": {"part": "body", "paragraph_index": 0},
+                        "text": "New text",
+                    },
+                ],
+                "refresh_fields": False,
+            },
+        },
+    )
+
+    result = await OfficeEditHandler().execute(make_edit_context(source, "docx", gateway))
+
+    assert result.status == "succeeded"
+    assert result.output_path is not None
+    assert result.output_path.is_file()
+    assert result.plan_json is not None
+    assert "New text" in "\n".join(
+        paragraph.text for paragraph in Document(str(result.output_path)).paragraphs
+    )
+
+
+@pytest.mark.asyncio
+async def test_excel_edit_plan_is_generated_and_applied(tmp_path: Path) -> None:
+    source = tmp_path / "source.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Data"
+    sheet.append([" Name ", "Amount"])
+    sheet.append([" Alice ", 10])
+    workbook.save(source)
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.GENERATE_SPEC: {
+                "operations": [
+                    {"operation": "clean_whitespace", "sheet": "Data"},
+                ],
+                "expected_cells": {"Data!A1": "Name", "Data!A2": "Alice"},
+            },
+        },
+    )
+
+    result = await OfficeEditHandler().execute(make_edit_context(source, "xlsx", gateway))
+
+    assert result.output_path is not None
+    output = openpyxl.load_workbook(result.output_path, data_only=True)
+    assert output["Data"]["A1"].value == "Name"
+    assert output["Data"]["A2"].value == "Alice"
+
+
+@pytest.mark.asyncio
+async def test_powerpoint_edit_plan_is_generated_and_applied(tmp_path: Path) -> None:
+    source = tmp_path / "source.pptx"
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[1])
+    slide.shapes.title.text = "Old title"
+    shape_id = slide.shapes.title.shape_id
+    presentation.save(source)
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.GENERATE_SPEC: {
+                "operations": [
+                    {
+                        "operation": "replace_shape_text",
+                        "slide_index": 0,
+                        "shape_id": shape_id,
+                        "text": "New title",
+                    },
+                ],
+            },
+        },
+    )
+
+    result = await OfficeEditHandler().execute(make_edit_context(source, "pptx", gateway))
+
+    assert result.output_path is not None
+    output = Presentation(str(result.output_path))
+    assert output.slides[0].shapes.title.text == "New title"
+
+
+@pytest.mark.asyncio
+async def test_powerpoint_add_picture_is_rejected(tmp_path: Path) -> None:
+    source = tmp_path / "source.pptx"
+    Presentation().save(source)
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.GENERATE_SPEC: {
+                "operations": [
+                    {
+                        "operation": "add_picture",
+                        "slide_index": 0,
+                        "image_path": "/tmp/secret.png",
+                    },
+                ],
+            },
+        },
+    )
+
+    result = await OfficeEditHandler().execute(make_edit_context(source, "pptx", gateway))
+
+    assert result.status == "failed"
+    assert result.error_code == "EDIT_OPERATION_UNSUPPORTED"
+    assert result.output_path is None
+
+
+@pytest.mark.asyncio
+async def test_invalid_edit_plan_does_not_create_output(tmp_path: Path) -> None:
+    source = tmp_path / "source.docx"
+    Document().save(source)
+    gateway = FakeModelGateway(responses={ModelOperation.GENERATE_SPEC: {"bad": True}})
+
+    result = await OfficeEditHandler().execute(make_edit_context(source, "docx", gateway))
+
+    assert result.status == "failed"
+    assert result.error_code == "MODEL_OUTPUT_INVALID"
+    assert result.output_path is None
