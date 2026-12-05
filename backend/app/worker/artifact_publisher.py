@@ -19,7 +19,7 @@ from app.api.schemas.events import (
 )
 from app.application.events import append_event
 from app.infrastructure.clock import Clock
-from app.infrastructure.db.models.artifact import Artifact
+from app.infrastructure.db.models.artifact import Artifact, ResultGroup
 from app.infrastructure.db.models.job import Job
 from app.infrastructure.db.models.task import Message
 from app.infrastructure.db.models.upload import (
@@ -36,7 +36,12 @@ from app.validation.pipeline import ValidationPipeline
 from app.validation.store import ValidationStore
 from app.validation.validators import OfficeVisualValidator
 from app.worker.edit_plan_audit import edit_plan_audit
-from app.worker.tool_registry import ResolvedInput, ToolContext, ToolResult
+from app.worker.tool_registry import (
+    ResolvedInput,
+    ToolContext,
+    ToolOutput,
+    ToolResult,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +54,13 @@ class ReadPublishResult:
 class EditPublishResult:
     validation_status: str
     artifact_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class MultiPublishResult:
+    validation_status: str
+    artifact_ids: tuple[str, ...]
+    result_group_id: str | None
 
 
 class ArtifactPublisher:
@@ -307,6 +319,212 @@ class ArtifactPublisher:
             artifact_id,
         )
 
+    def publish_outputs(
+        self,
+        context: ToolContext,
+        result: ToolResult,
+    ) -> MultiPublishResult:
+        output_format = result.output_format
+        if not result.outputs or output_format is None:
+            raise ValueError("multi-output result requires outputs and format")
+        reports: list[tuple[ToolOutput, ValidationReport]] = []
+        for output in result.outputs:
+            report = ValidationPipeline(register_default_validators()).run(
+                ValidationContext(
+                    path=output.path,
+                    file_format=output_format,
+                    workspace_root=context.workspace_root,
+                    expected=result.validation_expected,
+                ),
+            )
+            reports.append((output, report))
+        combined = ValidationReport(
+            checks=tuple(
+                check
+                for _, report in reports
+                for check in report.checks
+            ),
+        )
+        if combined.status == "failed":
+            with self._session_factory() as session:
+                self._persist_validation(session, context, None, combined)
+                self._append_validation_event(
+                    session,
+                    context,
+                    combined,
+                    validator="document.convert",
+                )
+                session.commit()
+            for output, _ in reports:
+                output.path.unlink(missing_ok=True)
+            return MultiPublishResult("failed", (), None)
+
+        now = self._clock.now()
+        group_id = str(uuid4())
+        group_label = _safe_file_name(
+            _metadata_output_label(context, result.summary),
+        )
+        moved: list[Path] = []
+        with self._session_factory() as session:
+            existing = self._existing_attempt_group(session, context)
+            if existing is not None:
+                for output, _ in reports:
+                    output.path.unlink(missing_ok=True)
+                artifacts = session.scalars(
+                    select(Artifact).where(
+                        Artifact.result_group_id == existing.id,
+                    ),
+                ).all()
+                by_id = {artifact.id: artifact for artifact in artifacts}
+                manifest_files = existing.manifest_json.get("files", [])
+                if not isinstance(manifest_files, list):
+                    manifest_files = []
+                existing_artifact_ids: list[str] = []
+                for item in cast("list[object]", manifest_files):
+                    if not isinstance(item, dict):
+                        continue
+                    artifact_id = str(
+                        cast("dict[object, object]", item).get("artifact_id", ""),
+                    )
+                    if (
+                        artifact_id in by_id
+                        and artifact_id not in existing_artifact_ids
+                    ):
+                        existing_artifact_ids.append(artifact_id)
+                existing_artifact_ids.extend(
+                    artifact.id
+                    for artifact in artifacts
+                    if artifact.id not in existing_artifact_ids
+                )
+                return MultiPublishResult(
+                    "warning" if combined.status == "warning" else "passed",
+                    tuple(existing_artifact_ids),
+                    existing.id,
+                )
+            group = ResultGroup(
+                id=group_id,
+                task_id=context.request.task_id,
+                turn_id=context.request.turn_id,
+                job_id=context.request.job_id,
+                target_format=output_format.value,
+                label=group_label,
+                manifest_json={
+                    "job_attempt_id": context.request.attempt_id,
+                    "files": [],
+                },
+                state="published",
+                created_at=now,
+                published_at=now,
+            )
+            session.add(group)
+            session.flush()
+            artifact_ids: list[str] = []
+            try:
+                for order, (output, report) in enumerate(reports, start=1):
+                    artifact_id = str(uuid4())
+                    relative_path = (
+                        f"tasks/{context.request.task_id}/artifacts/"
+                        f"{artifact_id}.{output_format.value}"
+                    )
+                    destination = resolve_relative_path(
+                        self._data_dir,
+                        relative_path,
+                    )
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(output.path, destination)
+                    moved.append(destination)
+                    content = destination.read_bytes()
+                    file_name = _safe_file_name(output.label)
+                    session.add(
+                        Artifact(
+                            id=artifact_id,
+                            task_id=context.request.task_id,
+                            turn_id=context.request.turn_id,
+                            job_id=context.request.job_id,
+                            kind="result",
+                            format=output_format.value,
+                            relative_path=relative_path,
+                            sha256=hashlib.sha256(content).hexdigest(),
+                            size_bytes=len(content),
+                            state="published",
+                            is_latest_working=False,
+                            result_group_id=group_id,
+                            metadata_json={
+                                "file_name": file_name,
+                                "source_input_ids": [
+                                    item.id for item in context.inputs
+                                ],
+                                "source_sha256": context.inputs[0].sha256,
+                                "tool_name": context.tool_name,
+                                "tool_version": 1,
+                                "job_attempt_id": context.request.attempt_id,
+                                "order": order,
+                            },
+                            created_at=now,
+                            published_at=now,
+                        ),
+                    )
+                    artifact_ids.append(artifact_id)
+                    self._persist_validation(
+                        session,
+                        context,
+                        artifact_id,
+                        report,
+                    )
+                group.manifest_json = {
+                    "job_attempt_id": context.request.attempt_id,
+                    "files": [
+                        {
+                            "artifact_id": artifact_id,
+                            "name": _safe_file_name(output.label),
+                            "order": order,
+                        }
+                        for order, (artifact_id, (output, _)) in enumerate(
+                            zip(artifact_ids, reports, strict=True),
+                            start=1,
+                        )
+                    ],
+                }
+                job = session.get(Job, context.request.job_id)
+                if job is None:
+                    raise LookupError(context.request.job_id)
+                job.current_artifact_id = artifact_ids[0]
+                job.result_artifact_id = None
+                job.result_group_id = group_id
+                self._append_validation_event(
+                    session,
+                    context,
+                    combined,
+                    validator="document.convert",
+                )
+                for artifact_id in artifact_ids:
+                    append_event(
+                        session,
+                        task_id=context.request.task_id,
+                        turn_id=context.request.turn_id,
+                        job_id=context.request.job_id,
+                        event_type="artifact.ready",
+                        severity="success",
+                        message="转换产物已发布",
+                        data=ArtifactReadyEventData(
+                            artifact_id=UUID(artifact_id),
+                        ),
+                        created_at=now,
+                    )
+                session.commit()
+            except Exception:
+                session.rollback()
+                for path in moved:
+                    path.unlink(missing_ok=True)
+                for output, _ in reports:
+                    output.path.unlink(missing_ok=True)
+                raise
+        return MultiPublishResult(
+            "warning" if combined.status == "warning" else "passed",
+            tuple(artifact_ids),
+            group_id,
+        )
+
     def _existing_attempt_artifact(
         self,
         session: Session,
@@ -325,6 +543,25 @@ class ArtifactPublisher:
                 == context.request.attempt_id
             ):
                 return artifact
+        return None
+
+    @staticmethod
+    def _existing_attempt_group(
+        session: Session,
+        context: ToolContext,
+    ) -> ResultGroup | None:
+        groups = session.scalars(
+            select(ResultGroup).where(
+                ResultGroup.job_id == context.request.job_id,
+            ),
+        ).all()
+        for group in groups:
+            if (
+                group.state == "published"
+                and group.manifest_json.get("job_attempt_id")
+                == context.request.attempt_id
+            ):
+                return group
         return None
 
     def _persist_validation(
@@ -349,6 +586,8 @@ class ArtifactPublisher:
         session: Session,
         context: ToolContext,
         report: ValidationReport,
+        *,
+        validator: str = "office.edit",
     ) -> None:
         append_event(
             session,
@@ -363,9 +602,9 @@ class ArtifactPublisher:
                 if report.status == "warning"
                 else "success"
             ),
-            message=f"编辑验证状态：{report.status}",
+            message=f"产物验证状态：{report.status}",
             data=ValidationFinishedEventData(
-                validator="office.edit",
+                validator=validator,
                 status=report.status,
             ),
             created_at=self._clock.now(),

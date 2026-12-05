@@ -230,6 +230,17 @@ def test_image_is_a_reference_image_candidate() -> None:
     assert any("预检像素" in item for item in candidates[0].evidence)
 
 
+def test_image_is_a_conversion_input_candidate() -> None:
+    png = profile(name="cover.png", file_format="png")
+
+    candidates = detect_role_candidates(png)
+
+    assert any(
+        candidate.role is FileRole.CONVERSION_INPUT
+        for candidate in candidates
+    )
+
+
 def test_pdf_is_read_only_source() -> None:
     pdf = profile(name="manual.pdf", file_format="pdf")
 

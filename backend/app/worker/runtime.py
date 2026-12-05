@@ -167,7 +167,15 @@ def build_worker_runner(
     registry.register("pdf.read", {SupportedFormat.PDF}, office_read)
     registry.register(
         "document.convert",
-        {SupportedFormat.DOCX, SupportedFormat.PPTX},
+        {
+            SupportedFormat.DOCX,
+            SupportedFormat.PPTX,
+            SupportedFormat.CSV,
+            SupportedFormat.XLSX,
+            SupportedFormat.PNG,
+            SupportedFormat.JPEG,
+            SupportedFormat.WEBP,
+        },
         document_convert,
     )
     registry.register("word.convert_pdf", {SupportedFormat.DOCX}, document_convert)

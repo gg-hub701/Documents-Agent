@@ -186,6 +186,26 @@ def test_composite_registry_maps_csv_pdf_and_legacy_formats(
             executor.handler_for("document.convert", SupportedFormat.PPTX),
             DocumentConversionHandler,
         )
+        assert isinstance(
+            executor.handler_for("document.convert", SupportedFormat.CSV),
+            DocumentConversionHandler,
+        )
+        assert isinstance(
+            executor.handler_for("document.convert", SupportedFormat.XLSX),
+            DocumentConversionHandler,
+        )
+        assert isinstance(
+            executor.handler_for("document.convert", SupportedFormat.PNG),
+            DocumentConversionHandler,
+        )
+        assert isinstance(
+            executor.handler_for("document.convert", SupportedFormat.JPEG),
+            DocumentConversionHandler,
+        )
+        assert isinstance(
+            executor.handler_for("document.convert", SupportedFormat.WEBP),
+            DocumentConversionHandler,
+        )
     finally:
         engine.dispose()
 

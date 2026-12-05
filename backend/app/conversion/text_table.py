@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -18,6 +20,15 @@ from app.documents.tables.csv_adapter import (
 )
 from app.documents.tables.csv_transform import write_csv_document
 from app.documents.text.decoder import DecodedText, decode_text
+
+_INVALID_FILE_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+
+
+@dataclass(frozen=True, slots=True)
+class CsvSheetExport:
+    path: Path
+    label: str
+    warnings: tuple[str, ...] = ()
 
 
 def convert_text_table(
@@ -47,6 +58,104 @@ def convert_text_table(
         warnings=warnings,
         outputs=(output,),
     )
+
+
+def export_xlsx_sheets_to_csv(
+    source: Path,
+    output_dir: Path,
+) -> tuple[CsvSheetExport, ...]:
+    """Export every worksheet in a workbook to its own CSV file."""
+
+    source_hash = sha256_file(source)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    workbook = load_workbook(source, data_only=False, read_only=True)
+    outputs: list[CsvSheetExport] = []
+    used_names: set[str] = set()
+    try:
+        for worksheet in workbook.worksheets:
+            label = _unique_sheet_file_name(worksheet.title, used_names)
+            output = output_dir / label
+            rows = list(worksheet.iter_rows(values_only=True))
+            nonempty = [
+                row
+                for row in rows
+                if any(value is not None for value in row)
+            ]
+            warnings: tuple[str, ...] = ()
+            if not nonempty:
+                with output.open("xb") as destination:
+                    destination.write(b'""\n')
+                warnings = (f"EMPTY_SHEET:{worksheet.title}",)
+            else:
+                width = max(len(row) for row in nonempty)
+                normalized = [
+                    [*(_cell_text(value) for value in row), *([""] * (width - len(row)))]
+                    for row in nonempty
+                ]
+                header = normalized[0]
+                records = tuple(
+                    CsvRecord(
+                        values=tuple(row),
+                        line_start=index + 2,
+                        line_end=index + 2,
+                    )
+                    for index, row in enumerate(normalized[1:])
+                )
+                document = CsvDocument(
+                    decoded=DecodedText(
+                        text="",
+                        encoding="utf-8",
+                        confidence=1.0,
+                        has_bom=False,
+                        requires_confirmation=False,
+                    ),
+                    dialect=CsvDialectInfo(
+                        delimiter=",",
+                        quotechar=chr(34),
+                        has_header=True,
+                    ),
+                    column_names=tuple(header),
+                    records=records,
+                )
+                serialized = write_csv_document(
+                    document,
+                    output,
+                    escape_formulas=True,
+                )
+                if any(
+                    isinstance(value, str) and value.startswith("=")
+                    for row in nonempty
+                    for value in row
+                ):
+                    warnings = ("XLSX_FORMULAS_SERIALIZED_AS_TEXT",)
+                warnings = (*warnings, *serialized.warnings)
+            outputs.append(
+                CsvSheetExport(
+                    path=output,
+                    label=label,
+                    warnings=tuple(dict.fromkeys(warnings)),
+                ),
+            )
+    finally:
+        workbook.close()
+    if sha256_file(source) != source_hash:
+        for item in outputs:
+            item.path.unlink(missing_ok=True)
+        raise RuntimeError("XLSX source changed during conversion")
+    return tuple(outputs)
+
+
+def _unique_sheet_file_name(title: str, used_names: set[str]) -> str:
+    stem = _INVALID_FILE_CHARS.sub("_", title).strip(" .")
+    if not stem:
+        stem = "sheet"
+    candidate = f"{stem}.csv"
+    index = 2
+    while candidate.casefold() in used_names:
+        candidate = f"{stem}-{index}.csv"
+        index += 1
+    used_names.add(candidate.casefold())
+    return candidate
 
 
 def _csv_to_xlsx(source: Path, output: Path) -> tuple[str, ...]:

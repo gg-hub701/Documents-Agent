@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 from app.api.schemas.uploads import SupportedFormat
 from app.documents.snapshot import DocumentBlock, DocumentSnapshot
-from app.infrastructure.db.models.artifact import Artifact
+from app.infrastructure.db.models.artifact import Artifact, ResultGroup
 from app.infrastructure.db.models.event import ExecutionEvent
 from app.infrastructure.db.models.job import Job, JobAttempt, ValidationResult
 from app.infrastructure.db.models.task import Message
@@ -24,7 +24,12 @@ from app.infrastructure.model_gateway import FakeModelGateway, ModelOperation
 from app.infrastructure.office.gate import OfficeComGate
 from app.worker.artifact_publisher import ArtifactPublisher
 from app.worker.executor import JobExecutionRequest
-from app.worker.tool_registry import ResolvedInput, ToolContext, ToolResult
+from app.worker.tool_registry import (
+    ResolvedInput,
+    ToolContext,
+    ToolOutput,
+    ToolResult,
+)
 from docx import Document
 from sqlalchemy import select
 
@@ -383,6 +388,84 @@ def test_publish_edit_creates_published_artifact(tmp_path: Path) -> None:
     assert artifact.metadata_json["file_name"] == "edited.docx"
     assert job.result_artifact_id == artifact.id
     assert not fixture.staged_output.exists()
+
+
+def test_publish_outputs_creates_result_group_with_ordered_artifacts(
+    tmp_path: Path,
+) -> None:
+    fixture = make_edit_publish_fixture(tmp_path)
+    first = fixture.context.staged_dir / "first.csv"
+    second = fixture.context.staged_dir / "second.csv"
+    first.write_text("name,value\nAlice,1\n", encoding="utf-8")
+    second.write_text("name,value\nBob,2\n", encoding="utf-8")
+    result = ToolResult(
+        status="succeeded",
+        summary="exported sheets",
+        output_format=SupportedFormat.CSV,
+        outputs=(
+            ToolOutput(path=first, label="first.csv"),
+            ToolOutput(path=second, label="second.csv"),
+        ),
+    )
+
+    published = fixture.publisher.publish_outputs(
+        fixture.context,
+        result,
+    )
+
+    assert published.validation_status == "passed"
+    assert published.result_group_id is not None
+    assert len(published.artifact_ids) == 2
+    with fixture.database.sessions() as session:
+        group = session.get(ResultGroup, published.result_group_id)
+        artifacts = session.scalars(
+            select(Artifact).where(
+                Artifact.result_group_id == published.result_group_id,
+            ),
+        ).all()
+        job = session.get(Job, fixture.request.job_id)
+    assert group is not None
+    assert group.state == "published"
+    assert [item["artifact_id"] for item in group.manifest_json["files"]] == list(
+        published.artifact_ids,
+    )
+    assert len(artifacts) == 2
+    assert job is not None
+    assert job.result_group_id == group.id
+
+
+def test_publish_outputs_reuses_same_attempt_group_without_duplicates(
+    tmp_path: Path,
+) -> None:
+    fixture = make_edit_publish_fixture(tmp_path)
+    first = fixture.context.staged_dir / "first.csv"
+    second = fixture.context.staged_dir / "second.csv"
+    result = ToolResult(
+        status="succeeded",
+        summary="exported sheets",
+        output_format=SupportedFormat.CSV,
+        outputs=(
+            ToolOutput(path=first, label="first.csv"),
+            ToolOutput(path=second, label="second.csv"),
+        ),
+    )
+    first.write_text("name,value\nAlice,1\n", encoding="utf-8")
+    second.write_text("name,value\nBob,2\n", encoding="utf-8")
+    published = fixture.publisher.publish_outputs(fixture.context, result)
+    first.write_text("changed,value\nAlice,1\n", encoding="utf-8")
+    second.write_text("changed,value\nBob,2\n", encoding="utf-8")
+
+    replay = fixture.publisher.publish_outputs(fixture.context, result)
+
+    assert replay.artifact_ids == published.artifact_ids
+    assert replay.result_group_id == published.result_group_id
+    assert not first.exists()
+    assert not second.exists()
+    with fixture.database.sessions() as session:
+        groups = session.scalars(select(ResultGroup)).all()
+        artifacts = session.scalars(select(Artifact)).all()
+    assert len(groups) == 1
+    assert len(artifacts) == 2
 
 
 def test_publish_edit_does_not_publish_invalid_output(

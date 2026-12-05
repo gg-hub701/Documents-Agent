@@ -135,6 +135,7 @@ def detect_role_candidates(profile: FileProfile) -> tuple[FileRoleCandidate, ...
 
     if profile.format in IMAGE_FORMATS:
         add(FileRole.REFERENCE_IMAGE, 0.8, "图片格式可作为参考图或合成素材")
+        add(FileRole.CONVERSION_INPUT, 0.5, "图片格式可作为格式转换输入")
         image = profile.preflight.image
         if image is not None:
             add(
