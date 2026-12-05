@@ -1,6 +1,7 @@
 # pyright: basic
 
 import hashlib
+import io
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
@@ -23,6 +24,7 @@ from app.infrastructure.office.gate import OfficeComGate
 from app.worker.artifact_publisher import ArtifactPublisher
 from app.worker.executor import JobExecutionRequest
 from app.worker.tool_registry import ResolvedInput, ToolContext, ToolResult
+from docx import Document
 from sqlalchemy import select
 
 from backend.tests.support.agent_fixtures import (
@@ -45,6 +47,147 @@ class ReadPublishFixture:
 
     def publish(self):
         return self.publisher.persist_read(self.context, self.result)
+
+
+@dataclass
+class EditPublishFixture:
+    database: DatabaseState
+    request: JobExecutionRequest
+    context: ToolContext
+    publisher: ArtifactPublisher
+    staged_output: Path
+    valid_bytes: bytes
+
+    def publish(self):
+        result = ToolResult(
+            status="succeeded",
+            summary="edited.docx",
+            output_path=self.staged_output,
+            output_format=SupportedFormat.DOCX,
+            validation_expected={"contains": ["Published content"]},
+            plan_json={
+                "operations": [
+                    {
+                        "operation": "format_paragraph",
+                        "locator": {"part": "body", "paragraph_index": 0},
+                        "bold": True,
+                    },
+                ],
+            },
+        )
+        return self.publisher.publish_edit(self.context, result)
+
+    def publish_same_attempt(self):
+        self.staged_output.write_bytes(self.valid_bytes)
+        return self.publish()
+
+
+def make_edit_publish_fixture(tmp_path: Path) -> EditPublishFixture:
+    database = prepare_database(tmp_path)
+    task_id, turn_id, file_ids = create_task_with_turn(
+        database.sessions,
+        files=[("source.docx", "docx", {})],
+    )
+    source_body = b"source bytes"
+    source_digest = hashlib.sha256(source_body).hexdigest()
+    document = Document()
+    document.add_paragraph("Published content")
+    buffer = io.BytesIO()
+    document.save(buffer)
+    valid_bytes = buffer.getvalue()
+    with database.sessions() as session:
+        uploaded = session.get(UploadedFile, str(file_ids["source.docx"]))
+        assert uploaded is not None
+        uploaded.sha256 = source_digest
+        uploaded.size_bytes = len(source_body)
+        source_path = database.settings.data_dir / uploaded.stored_name
+        source_path.parent.mkdir(parents=True, exist_ok=True)
+        source_path.write_bytes(source_body)
+        job_id = str(uuid4())
+        attempt_id = str(uuid4())
+        session.add(
+            Job(
+                id=job_id,
+                task_id=task_id,
+                turn_id=turn_id,
+                plan_index=0,
+                job_type="edit",
+                goal="edit source.docx",
+                status="planned",
+                dependency_state="ready",
+                artifact_slot="edit-1-output",
+                target_format="docx",
+                execution_spec_json={"tool": "document.edit", "arguments": {}},
+                created_at=fixed_clock().now(),
+            ),
+        )
+        session.flush()
+        session.add(
+            JobAttempt(
+                id=attempt_id,
+                job_id=job_id,
+                attempt_no=1,
+                status="running",
+                started_at=fixed_clock().now(),
+            ),
+        )
+        session.commit()
+    request = JobExecutionRequest(
+        task_id=task_id,
+        turn_id=turn_id,
+        job_id=job_id,
+        plan_job_id="edit-1",
+        job_type="edit",
+        goal="edit source.docx",
+        artifact_slot="edit-1-output",
+        target_format="docx",
+        execution_spec={
+            "tool": "document.edit",
+            "arguments": {"output_label": "edited.docx", "hard_constraints": []},
+        },
+        attempt_id=attempt_id,
+        frozen_inputs=(
+            ("upload", str(file_ids["source.docx"]), "source_file", source_digest),
+        ),
+    )
+    staged = database.settings.data_dir / "staged"
+    staged.mkdir(parents=True, exist_ok=True)
+    staged_output = staged / "result.docx"
+    staged_output.write_bytes(valid_bytes)
+    context = ToolContext(
+        request=request,
+        tool_name="document.edit",
+        inputs=(
+            ResolvedInput(
+                kind="upload",
+                id=str(file_ids["source.docx"]),
+                format=SupportedFormat.DOCX,
+                path=source_path,
+                sha256=source_digest,
+                role="source_file",
+                ordinal=0,
+                original_name="source.docx",
+            ),
+        ),
+        data_dir=database.settings.data_dir,
+        workspace_root=database.settings.data_dir,
+        staged_dir=staged,
+        gateway=FakeModelGateway(),
+        office_gate=OfficeComGate(timeout_seconds=1, platform="linux"),
+    )
+    publisher = ArtifactPublisher(
+        session_factory=database.sessions,
+        clock=fixed_clock(),
+        data_dir=database.settings.data_dir,
+    )
+    return EditPublishFixture(
+        database,
+        request,
+        context,
+        publisher,
+        staged_output,
+        valid_bytes,
+    )
 
 
 def make_read_publish_fixture(tmp_path: Path) -> ReadPublishFixture:
@@ -195,3 +338,60 @@ def test_persist_read_reuses_snapshot_for_same_upload(
     second = fixture.publish()
 
     assert first.snapshot_id == second.snapshot_id
+
+
+def test_publish_edit_creates_published_artifact(tmp_path: Path) -> None:
+    fixture = make_edit_publish_fixture(tmp_path)
+
+    published = fixture.publish()
+
+    assert published.validation_status == "passed"
+    assert published.artifact_id is not None
+    with fixture.database.sessions() as session:
+        artifact = session.get(Artifact, published.artifact_id)
+        job = session.get(Job, fixture.request.job_id)
+    assert artifact is not None
+    assert job is not None
+    assert artifact.state == "published"
+    assert artifact.kind == "result"
+    assert artifact.sha256 == hashlib.sha256(fixture.valid_bytes).hexdigest()
+    assert job.result_artifact_id == artifact.id
+    assert not fixture.staged_output.exists()
+
+
+def test_publish_edit_does_not_publish_invalid_output(
+    tmp_path: Path,
+) -> None:
+    fixture = make_edit_publish_fixture(tmp_path)
+    fixture.staged_output.write_bytes(b"not a docx")
+
+    published = fixture.publish()
+
+    assert published.validation_status == "failed"
+    assert published.artifact_id is None
+    with fixture.database.sessions() as session:
+        assert session.scalars(select(Artifact)).all() == []
+
+
+def test_publish_edit_reuses_same_attempt_artifact(tmp_path: Path) -> None:
+    fixture = make_edit_publish_fixture(tmp_path)
+    first = fixture.publish()
+    second = fixture.publish_same_attempt()
+
+    assert first.artifact_id == second.artifact_id
+
+
+def test_publish_edit_cleans_destination_on_db_failure(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    fixture = make_edit_publish_fixture(tmp_path)
+
+    def raise_error(*args, **kwargs):
+        del args, kwargs
+        raise RuntimeError("db failed")
+
+    monkeypatch.setattr(fixture.publisher, "_persist_validation", raise_error)
+    with pytest.raises(RuntimeError):
+        fixture.publish()
+    assert list((fixture.database.settings.data_dir / "tasks").rglob("*.docx")) == []

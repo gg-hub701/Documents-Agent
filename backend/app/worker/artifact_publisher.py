@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.api.schemas.events import ValidationFinishedEventData
+from app.api.schemas.events import (
+    ArtifactReadyEventData,
+    ValidationFinishedEventData,
+)
 from app.application.events import append_event
 from app.infrastructure.clock import Clock
+from app.infrastructure.db.models.artifact import Artifact
+from app.infrastructure.db.models.job import Job
 from app.infrastructure.db.models.task import Message
 from app.infrastructure.db.models.upload import (
     ContentChunk,
@@ -21,7 +28,9 @@ from app.infrastructure.db.models.upload import (
     DocumentSnapshot as SnapshotRow,
 )
 from app.infrastructure.paths import resolve_relative_path
+from app.validation import ValidationContext, register_default_validators
 from app.validation.models import ValidationCheck, ValidationReport
+from app.validation.pipeline import ValidationPipeline
 from app.validation.store import ValidationStore
 from app.worker.tool_registry import ResolvedInput, ToolContext, ToolResult
 
@@ -30,6 +39,12 @@ from app.worker.tool_registry import ResolvedInput, ToolContext, ToolResult
 class ReadPublishResult:
     snapshot_id: str
     validation_status: str
+
+
+@dataclass(frozen=True, slots=True)
+class EditPublishResult:
+    validation_status: str
+    artifact_id: str | None
 
 
 class ArtifactPublisher:
@@ -161,6 +176,165 @@ class ArtifactPublisher:
             validation_status=report.status,
         )
 
+    def publish_edit(
+        self,
+        context: ToolContext,
+        result: ToolResult,
+    ) -> EditPublishResult:
+        output = result.output_path
+        output_format = result.output_format
+        if output is None or output_format is None:
+            raise ValueError("edit result requires output_path and output_format")
+        report = ValidationPipeline(register_default_validators()).run(
+            ValidationContext(
+                path=output,
+                file_format=output_format,
+                workspace_root=context.workspace_root,
+                expected=result.validation_expected,
+            ),
+        )
+        with self._session_factory() as session:
+            if report.status == "failed":
+                self._persist_validation(session, context, None, report)
+                self._append_validation_event(session, context, report)
+                session.commit()
+                output.unlink(missing_ok=True)
+                return EditPublishResult("failed", None)
+            existing = self._existing_attempt_artifact(session, context)
+            if existing is not None:
+                output.unlink(missing_ok=True)
+                return EditPublishResult(
+                    "warning" if report.status == "warning" else "passed",
+                    existing.id,
+                )
+            artifact_id = str(uuid4())
+            relative_path = (
+                f"tasks/{context.request.task_id}/artifacts/"
+                f"{artifact_id}.{output_format.value}"
+            )
+            destination = resolve_relative_path(self._data_dir, relative_path)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(output, destination)
+            try:
+                content = destination.read_bytes()
+                row = Artifact(
+                    id=artifact_id,
+                    task_id=context.request.task_id,
+                    turn_id=context.request.turn_id,
+                    job_id=context.request.job_id,
+                    kind="result",
+                    format=output_format.value,
+                    relative_path=relative_path,
+                    sha256=hashlib.sha256(content).hexdigest(),
+                    size_bytes=len(content),
+                    state="published",
+                    is_latest_working=False,
+                    metadata_json={
+                        "file_name": _safe_file_name(
+                            context.request.artifact_slot
+                            or f"result.{output_format.value}",
+                        ),
+                        "source_input_ids": [item.id for item in context.inputs],
+                        "source_sha256": context.inputs[0].sha256,
+                        "tool_name": context.tool_name,
+                        "tool_version": 1,
+                        "job_attempt_id": context.request.attempt_id,
+                        "plan_sha256": _json_digest(result.plan_json or {}),
+                        "output_label": result.summary,
+                    },
+                    created_at=self._clock.now(),
+                    published_at=self._clock.now(),
+                )
+                session.add(row)
+                job = session.get(Job, context.request.job_id)
+                if job is None:
+                    raise LookupError(context.request.job_id)
+                job.current_artifact_id = artifact_id
+                job.result_artifact_id = artifact_id
+                self._persist_validation(session, context, artifact_id, report)
+                self._append_validation_event(session, context, report)
+                append_event(
+                    session,
+                    task_id=context.request.task_id,
+                    turn_id=context.request.turn_id,
+                    job_id=context.request.job_id,
+                    event_type="artifact.ready",
+                    severity="success",
+                    message="编辑产物已发布",
+                    data=ArtifactReadyEventData(artifact_id=UUID(artifact_id)),
+                    created_at=self._clock.now(),
+                )
+                session.commit()
+            except Exception:
+                session.rollback()
+                destination.unlink(missing_ok=True)
+                raise
+        return EditPublishResult(
+            "warning" if report.status == "warning" else "passed",
+            artifact_id,
+        )
+
+    def _existing_attempt_artifact(
+        self,
+        session: Session,
+        context: ToolContext,
+    ) -> Artifact | None:
+        artifacts = session.scalars(
+            select(Artifact).where(Artifact.job_id == context.request.job_id),
+        ).all()
+        for artifact in artifacts:
+            if (
+                artifact.state == "published"
+                and artifact.metadata_json.get("job_attempt_id")
+                == context.request.attempt_id
+            ):
+                return artifact
+        return None
+
+    def _persist_validation(
+        self,
+        session: Session,
+        context: ToolContext,
+        artifact_id: str | None,
+        report: ValidationReport,
+    ) -> None:
+        ValidationStore.persist(
+            session,
+            task_id=context.request.task_id,
+            turn_id=context.request.turn_id,
+            job_id=context.request.job_id,
+            job_attempt_id=context.request.attempt_id,
+            artifact_id=artifact_id,
+            report=report,
+        )
+
+    def _append_validation_event(
+        self,
+        session: Session,
+        context: ToolContext,
+        report: ValidationReport,
+    ) -> None:
+        append_event(
+            session,
+            task_id=context.request.task_id,
+            turn_id=context.request.turn_id,
+            job_id=context.request.job_id,
+            event_type="validation.finished",
+            severity=(
+                "error"
+                if report.status == "failed"
+                else "warning"
+                if report.status == "warning"
+                else "success"
+            ),
+            message=f"编辑验证状态：{report.status}",
+            data=ValidationFinishedEventData(
+                validator="office.edit",
+                status=report.status,
+            ),
+            created_at=self._clock.now(),
+        )
+
     @staticmethod
     def _existing_snapshot(
         session: Session,
@@ -175,3 +349,17 @@ class ArtifactPublisher:
         return session.scalar(
             select(SnapshotRow).where(SnapshotRow.artifact_id == source.id),
         )
+
+def _safe_file_name(value: str) -> str:
+    name = Path(value).name.strip()
+    return name or "result"
+
+
+def _json_digest(value: object) -> str:
+    encoded = json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
