@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
@@ -9,7 +10,7 @@ from app.api.main import create_app
 from app.api.schemas.common import OfficeHealth
 from app.infrastructure.db.models.artifact import Artifact, ResultGroup
 from app.infrastructure.db.models.job import Job, JobDependency, JobInput
-from app.infrastructure.db.models.task import Message, Task, TaskTurn
+from app.infrastructure.db.models.task import Clarification, Message, Task, TaskTurn
 from app.infrastructure.db.models.upload import UploadedFile
 from app.settings import AppSettings
 from fastapi.testclient import TestClient
@@ -632,3 +633,194 @@ def test_turn_rejects_uploaded_file_from_other_task(tmp_path: Path) -> None:
 
     assert response.status_code == 400
     assert response.json()["code"] == "JOB_INPUT_UNAVAILABLE"
+
+
+def _seed_awaiting_clarification(
+    app,
+    *,
+    instruction: str = "改一下销售额",
+) -> tuple[str, str, str]:
+    now = datetime.now(UTC)
+    task_id = str(uuid4())
+    turn_id = str(uuid4())
+    clarification_id = str(uuid4())
+    with app.state.session_factory() as session:
+        session.add(
+            Task(
+                id=task_id,
+                title=instruction[:40],
+                status="awaiting_clarification",
+                current_turn_id=turn_id,
+                aggregate_json={
+                    "succeeded": 0,
+                    "warning": 0,
+                    "failed": 0,
+                    "blocked": 0,
+                },
+                created_at=now,
+                updated_at=now,
+            ),
+        )
+        session.flush()
+        session.add(
+            TaskTurn(
+                id=turn_id,
+                task_id=task_id,
+                sequence=1,
+                instruction=instruction,
+                task_kinds=[],
+                status="awaiting_clarification",
+                constraints_json={
+                    "output_hints": [],
+                    "intent": {"clarification": {"required": True}},
+                },
+                created_at=now,
+            ),
+        )
+        session.flush()
+        session.add(
+            Clarification(
+                id=clarification_id,
+                task_id=task_id,
+                turn_id=turn_id,
+                question="修改哪个工作表？",
+                suggested_answers_json=[
+                    {
+                        "label": "第 1 个工作表",
+                        "value": "第 1 个",
+                        "rationale": "明细表通常在第 1 个",
+                        "recommended": True,
+                    },
+                    {
+                        "label": "第 2 个工作表",
+                        "value": "第 2 个",
+                        "rationale": "统计口径可能在第 2 个",
+                        "recommended": False,
+                    },
+                ],
+                status="pending",
+                created_at=now,
+            ),
+        )
+        session.commit()
+    return task_id, turn_id, clarification_id
+
+
+def test_detail_exposes_pending_clarification(tmp_path: Path) -> None:
+    app = task_test_app(tmp_path)
+    task_id, _, clarification_id = _seed_awaiting_clarification(app)
+
+    with TestClient(app) as client:
+        response = client.get(f"/api/v1/tasks/{task_id}")
+
+    assert response.status_code == 200
+    pending = response.json()["pending_clarification"]
+    assert pending["clarification_id"] == clarification_id
+    assert pending["question"] == "修改哪个工作表？"
+    assert [option["label"] for option in pending["options"]] == [
+        "第 1 个工作表",
+        "第 2 个工作表",
+    ]
+    assert pending["options"][0]["recommended"] is True
+    assert pending["status"] == "pending"
+
+
+def test_answer_clarification_resumes_same_turn(tmp_path: Path) -> None:
+    app = task_test_app(tmp_path)
+    task_id, turn_id, clarification_id = _seed_awaiting_clarification(app)
+
+    with TestClient(app) as client:
+        response = client.post(
+            f"/api/v1/tasks/{task_id}/clarifications/{clarification_id}/answer",
+            json={"answer": "按第 1 个工作表修改"},
+        )
+
+    assert response.status_code == 202
+    payload = response.json()
+    assert payload["status"] == "queued"
+    assert payload["current_turn_id"] == turn_id
+    assert len(payload["turns"]) == 1
+    assert payload["pending_clarification"] is None
+    assert payload["messages"][-1]["role"] == "user"
+    assert payload["messages"][-1]["content"] == "按第 1 个工作表修改"
+
+    with app.state.session_factory() as session:
+        clarification = session.get(Clarification, clarification_id)
+        turn = session.get(TaskTurn, turn_id)
+    assert clarification is not None
+    assert clarification.status == "answered"
+    assert clarification.answer == "按第 1 个工作表修改"
+    assert turn is not None
+    assert turn.status == "queued"
+    constraints = turn.constraints_json
+    assert "intent" not in constraints
+    assert constraints["clarification_answers"][-1]["answer"] == "按第 1 个工作表修改"
+
+
+def test_cancel_clarification_ends_turn_without_files(tmp_path: Path) -> None:
+    app = task_test_app(tmp_path)
+    task_id, turn_id, clarification_id = _seed_awaiting_clarification(app)
+
+    with TestClient(app) as client:
+        response = client.post(
+            f"/api/v1/tasks/{task_id}/clarifications/{clarification_id}/cancel",
+        )
+
+    assert response.status_code == 202
+    payload = response.json()
+    assert payload["status"] == "failed"
+    assert payload["artifacts"] == []
+    assert payload["turns"][0]["turn_id"] == turn_id
+    assert payload["turns"][0]["status"] == "cancelled"
+    assert payload["messages"][-1]["role"] == "system_notice"
+
+    with app.state.session_factory() as session:
+        clarification = session.get(Clarification, clarification_id)
+        turn = session.get(TaskTurn, turn_id)
+    assert clarification is not None and clarification.status == "cancelled"
+    assert turn is not None and turn.status == "cancelled"
+
+
+def test_answered_clarification_cannot_be_answered_again(tmp_path: Path) -> None:
+    app = task_test_app(tmp_path)
+    task_id, _, clarification_id = _seed_awaiting_clarification(app)
+    with TestClient(app) as client:
+        client.post(
+            f"/api/v1/tasks/{task_id}/clarifications/{clarification_id}/answer",
+            json={"answer": "第 1 个"},
+        )
+        replay = client.post(
+            f"/api/v1/tasks/{task_id}/clarifications/{clarification_id}/answer",
+            json={"answer": "第 2 个"},
+        )
+
+    assert replay.status_code == 409
+    assert replay.json()["code"] == "TASK_NOT_READY"
+
+    # The rejected replay must not append a second answer message or overwrite
+    # the stored answer, even though both requests targeted a pending row.
+    with app.state.session_factory() as session:
+        messages = session.scalars(
+            select(Message).where(Message.task_id == task_id),
+        ).all()
+        clarification = session.get(Clarification, clarification_id)
+    contents = [message.content for message in messages]
+    assert contents.count("第 1 个") == 1
+    assert "第 2 个" not in contents
+    assert clarification is not None
+    assert clarification.answer == "第 1 个"
+
+
+def test_answer_unknown_clarification_returns_404(tmp_path: Path) -> None:
+    app = task_test_app(tmp_path)
+    task_id, _, _ = _seed_awaiting_clarification(app)
+    missing = str(uuid4())
+
+    with TestClient(app) as client:
+        response = client.post(
+            f"/api/v1/tasks/{task_id}/clarifications/{missing}/answer",
+            json={"answer": "自由输入"},
+        )
+
+    assert response.status_code == 404
+    assert response.json()["code"] == "TASK_NOT_FOUND"

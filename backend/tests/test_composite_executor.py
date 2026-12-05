@@ -234,6 +234,7 @@ async def test_composite_executor_runs_office_read_and_persists_snapshot(
     assert invocation is not None
     assert invocation.status == "succeeded"
     assert job is not None
+    assert job.model_call_count == 0
     assert job.tool_call_count == 1
     assert attempt is not None
     assert attempt.tool_call_count == 1
@@ -379,3 +380,38 @@ def test_composite_executor_exposes_registered_tool_names(
         "document.read",
         "document.edit",
     )
+
+
+@pytest.mark.asyncio
+async def test_composite_executor_counts_model_calls_on_job_and_attempt(
+    tmp_path: Path,
+) -> None:
+    edit_plan: dict[str, JsonValue] = {
+        "operations": [
+            {
+                "operation": "replace_paragraph",
+                "locator": {"part": "body", "paragraph_index": 0},
+                "text": "Counted content",
+            },
+        ],
+        "refresh_fields": False,
+    }
+    fixture = make_composite_fixture(
+        tmp_path,
+        job_type="edit",
+        tool_name="document.edit",
+        edit_plan=edit_plan,
+    )
+
+    outcome = await fixture.executor.execute(fixture.request)
+
+    assert outcome.status == "succeeded"
+    with fixture.database.sessions() as session:
+        job = session.get(Job, fixture.request.job_id)
+        attempt = session.get(JobAttempt, fixture.request.attempt_id)
+    # One generate_spec request: the per-job model budget must see it, otherwise
+    # BUDGET_MODEL_EXHAUSTED can never trigger.
+    assert job is not None
+    assert attempt is not None
+    assert job.model_call_count == 1
+    assert attempt.model_call_count == 1

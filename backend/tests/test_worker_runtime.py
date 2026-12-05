@@ -102,6 +102,28 @@ def test_build_worker_runner_uses_composite_executor(tmp_path: Path) -> None:
         engine.dispose()
 
 
+def test_build_worker_runner_wires_budget_settings(tmp_path: Path) -> None:
+    settings = AppSettings.from_env(
+        env={
+            "DOC_AGENT_DATA_DIR": str(tmp_path),
+            "DOC_AGENT_MAX_MODEL_CALLS_PER_JOB": "3",
+            "DOC_AGENT_MAX_TOOL_CALLS_PER_JOB": "7",
+            "DOC_AGENT_MAX_REPAIR_ROUNDS": "1",
+            "DOC_AGENT_TASK_TIMEOUT_SECONDS": "120",
+        },
+        cwd=tmp_path,
+    )
+    engine, runner = build_worker_runner(settings)
+    try:
+        # The production worker must not fall back to the hard-coded defaults.
+        assert runner.budget.max_model_calls == 3
+        assert runner.budget.max_tool_calls == 7
+        assert runner.budget.max_repair_rounds == 1
+        assert runner.budget.task_timeout_seconds == 120
+    finally:
+        engine.dispose()
+
+
 def test_composite_registry_contains_office_tools(tmp_path: Path) -> None:
     settings = AppSettings.from_env(env={}, cwd=tmp_path)
     engine, runner = build_worker_runner(settings)

@@ -21,6 +21,7 @@ from app.infrastructure.model_gateway.errors import (
 )
 from app.infrastructure.model_gateway.gateway import SchemaT
 from app.infrastructure.office.gate import OfficeComGate
+from app.scheduling.budget import BudgetLimits
 from app.settings import AppSettings
 from app.worker.artifact_publisher import ArtifactPublisher
 from app.worker.composite_executor import (
@@ -176,6 +177,14 @@ def build_worker_runner(
         clock=clock,
         gateway=gateway,
         lease=LeaseManager(sessions, clock),
+        # Without this the worker silently falls back to ``BudgetLimits()``
+        # defaults and every DOC_AGENT_* budget setting is ignored.
+        budget=BudgetLimits(
+            max_model_calls=settings.max_model_calls_per_job,
+            max_tool_calls=settings.max_tool_calls_per_job,
+            max_repair_rounds=settings.max_repair_rounds,
+            task_timeout_seconds=settings.task_timeout_seconds,
+        ),
         executor=executor,
     )
     return engine, runner

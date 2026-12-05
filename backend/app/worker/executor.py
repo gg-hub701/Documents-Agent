@@ -49,6 +49,7 @@ class JobExecutionOutcome:
     error_code: str | None = None
     error_message: str | None = None
     metadata: dict[str, object] = field(default_factory=dict[str, object])
+    repairable: bool = False
 
     @classmethod
     def succeeded(cls, summary: str) -> JobExecutionOutcome:
@@ -59,12 +60,19 @@ class JobExecutionOutcome:
         return cls(status="warning", summary=summary, warning_codes=tuple(codes))
 
     @classmethod
-    def failed(cls, code: str, message: str) -> JobExecutionOutcome:
+    def failed(
+        cls,
+        code: str,
+        message: str,
+        *,
+        repairable: bool = False,
+    ) -> JobExecutionOutcome:
         return cls(
             status="failed",
             summary=message,
             error_code=code,
             error_message=message,
+            repairable=repairable,
         )
 
     @property
