@@ -10,7 +10,7 @@
  * 后端通过瘦事件 + ID 引用暴露诊断，前端只在本模块收敛视图模型与提交门禁，
  * 不重复定义后端枚举；宿主（对话/生成表单）接入时再把详情回填进来。
  */
-import type { FileRole } from '../../lib/api/types';
+import type { FileRole, TemplateInspectionDetail } from '../../lib/api/types';
 
 export type DiagnosticSeverity = 'warning' | 'error';
 
@@ -57,6 +57,42 @@ export interface DataSourceCandidate {
   sourceId: string;
   label: string;
   role: FileRole;
+}
+
+export interface TemplateInspectionView {
+  status: TemplateInspectionDetail['status'];
+  diagnostics: TemplateDiagnosticView[];
+  mappings: FieldMappingView[];
+  requiredFields: string[];
+  dataSources: DataSourceCandidate[];
+}
+
+/** 将后端 snake_case DTO 收敛为面板使用的视图模型。 */
+export function adaptTemplateInspection(
+  detail: TemplateInspectionDetail,
+): TemplateInspectionView {
+  return {
+    status: detail.status,
+    diagnostics: (detail.diagnostics ?? []).map((diagnostic) => ({
+      code: diagnostic.code,
+      severity: diagnostic.severity,
+      message: diagnostic.message,
+      locator: diagnostic.locator,
+      suggestion: diagnostic.suggestion,
+      blocksGeneration: diagnostic.blocks_generation,
+    })),
+    mappings: (detail.mappings ?? []).map((mapping) => ({
+      fieldPath: mapping.field_path,
+      sourceId: mapping.source_id,
+      selector: mapping.selector,
+    })),
+    requiredFields: detail.required_fields ?? [],
+    dataSources: (detail.data_sources ?? []).map((source) => ({
+      sourceId: source.source_id,
+      label: source.label,
+      role: source.role,
+    })),
+  };
 }
 
 /** 缺字段诊断码：模板字段没有任何数据源供给。 */

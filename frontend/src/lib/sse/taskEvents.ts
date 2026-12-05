@@ -16,6 +16,8 @@ export const TASK_EVENT_QUERY_KEYS = {
   timeline: (taskId: string) => ['task-events', taskId] as const,
   artifacts: (taskId: string) => ['artifacts', taskId] as const,
   previews: (taskId: string) => ['previews', taskId] as const,
+  templateInspection: (taskId: string, inspectionId: string) =>
+    ['template-inspection', taskId, inspectionId] as const,
 };
 
 export type TaskEventConsumption =

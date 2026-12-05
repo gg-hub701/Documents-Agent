@@ -72,10 +72,10 @@
 - Produces: `TASK_EVENT_QUERY_KEYS.templateInspection(taskId, inspectionId)`
 - Consumes: the latest `template.diagnosed` event in the cached task timeline.
 
-- [ ] Write an API client mapping test and a conversation integration test proving the panel appears after a cached diagnosis event.
-- [ ] Run the tests and confirm the production path does not render the panel.
-- [ ] Add the route/client/query hook/adapter and render `TemplateInspectionPanel` from `ConversationPanel`.
-- [ ] Re-run the frontend tests.
+- [x] Write an API client mapping test and a conversation integration test proving the panel appears after a cached diagnosis event.
+- [x] Run the tests and confirm the production path does not render the panel.
+- [x] Add the route/client/query hook/adapter and render `TemplateInspectionPanel` from `ConversationPanel`.
+- [x] Re-run the frontend tests.
 
 ### Task 4: Regenerate contracts and verify the complete change
 
