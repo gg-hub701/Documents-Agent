@@ -48,12 +48,8 @@ async def list_tools() -> ToolCapabilities:
                 job_type=JobType(spec.job_type),
                 description=spec.description,
                 deliverable=spec.deliverable,
-                input_formats=[
-                    SupportedFormat(item) for item in spec.input_formats
-                ],
-                output_formats=[
-                    SupportedFormat(item) for item in spec.output_formats
-                ],
+                input_formats=[SupportedFormat(item) for item in spec.input_formats],
+                output_formats=[SupportedFormat(item) for item in spec.output_formats],
             )
             for spec in registry.specs()
         ],

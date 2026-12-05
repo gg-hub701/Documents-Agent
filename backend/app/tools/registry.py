@@ -32,8 +32,17 @@ DOCUMENT_FORMATS: tuple[str, ...] = (
     "txt",
     "csv",
 )
-IMAGE_FORMATS: tuple[str, ...] = ("png", "jpg", "jpeg", "webp")
+IMAGE_FORMATS: tuple[str, ...] = ("png", "jpeg", "webp")
 READABLE_FORMATS: tuple[str, ...] = ("txt", "md", "csv")
+
+_FORMAT_ALIASES: dict[str, str] = {"jpg": "jpeg"}
+
+
+def _canonical_format(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return _FORMAT_ALIASES.get(value, value)
+
 
 _EMPTY_SCHEMA: Mapping[str, object] = {
     "type": "object",
@@ -64,11 +73,13 @@ class ToolSpec:
     request_schema: Mapping[str, object] = field(default_factory=lambda: _EMPTY_SCHEMA)
 
     def supports(self, source_format: str, target_format: str | None = None) -> bool:
-        if source_format not in self.input_formats:
+        source = _canonical_format(source_format) or source_format
+        target = _canonical_format(target_format)
+        if source not in self.input_formats:
             return False
-        if target_format is None:
+        if target is None:
             return True
-        return target_format in self.output_formats
+        return target in self.output_formats
 
 
 def _document_tools() -> tuple[ToolSpec, ...]:
