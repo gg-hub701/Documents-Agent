@@ -14,7 +14,12 @@ from app.infrastructure.model_gateway import (
 )
 from app.infrastructure.model_gateway.errors import ModelErrorCode
 from app.settings import AppSettings
-from app.worker.runtime import UnavailableModelGateway, build_model_gateway
+from app.worker.composite_executor import CompositeJobExecutor
+from app.worker.runtime import (
+    UnavailableModelGateway,
+    build_model_gateway,
+    build_worker_runner,
+)
 from pydantic import BaseModel
 
 
@@ -77,6 +82,38 @@ def test_build_worker_runner_uses_configured_database(
         assert database is not None
         assert Path(database).resolve() == settings.database_path
         assert runner.lease.lease_seconds == 60
+    finally:
+        engine.dispose()
+
+
+def test_build_worker_runner_uses_composite_executor(tmp_path: Path) -> None:
+    settings = AppSettings.from_env(env={}, cwd=tmp_path)
+    engine, runner = build_worker_runner(settings)
+    try:
+        assert isinstance(runner.executor, CompositeJobExecutor)
+    finally:
+        engine.dispose()
+
+
+def test_composite_registry_contains_office_tools(tmp_path: Path) -> None:
+    settings = AppSettings.from_env(env={}, cwd=tmp_path)
+    engine, runner = build_worker_runner(settings)
+    try:
+        executor = runner.executor
+        assert isinstance(executor, CompositeJobExecutor)
+        assert {
+            "document.read",
+            "document.edit",
+            "word.read",
+            "word.edit",
+            "word.format",
+            "excel.read",
+            "excel.transform",
+            "ppt.read",
+            "ppt.edit",
+            "ppt.layout",
+            "pdf.read",
+        }.issubset(set(executor.registered_tool_names))
     finally:
         engine.dispose()
 
