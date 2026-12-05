@@ -13,6 +13,7 @@ class ModelOperation(StrEnum):
     MAP_TEMPLATE = "map_template"
     GENERATE_SPEC = "generate_spec"
     VISION = "vision"
+    REPORT = "report"
 
 
 SchemaT = TypeVar("SchemaT", bound=BaseModel)
@@ -49,5 +50,11 @@ class ModelGateway(Protocol):
         self,
         images_or_regions: Sequence[bytes],
         prompt: str,
+        output_schema: type[SchemaT],
+    ) -> SchemaT: ...
+
+    async def report(
+        self,
+        context: Mapping[str, JsonValue],
         output_schema: type[SchemaT],
     ) -> SchemaT: ...

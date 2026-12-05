@@ -2,6 +2,8 @@ import { Button, Empty, Spin, Tag } from 'antd';
 import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
+import { withoutWarningWording } from '../../lib/text/neutralize';
+
 import type { SupportedFormat } from '../../lib/api/types';
 import type { DownloadTarget } from '../results/downloads';
 import { formatLabel, previewFamilyOf } from '../results/resultStatus';
@@ -283,13 +285,13 @@ export function PreviewPanel({
           download={download}
         />
         {manifest.warnings.length > 0 ? (
-          <ul className="preview-warnings" aria-label="预览警告">
+          <ul className="preview-warnings" aria-label="预览说明">
             {manifest.warnings.map((warning) => (
               <li
                 key={`${warning.code}-${warning.message}`}
                 className={`preview-warning ${warning.severity}`}
               >
-                {warning.message}
+                {withoutWarningWording(warning.message)}
               </li>
             ))}
           </ul>

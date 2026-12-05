@@ -2,8 +2,10 @@
  * 上传列表中的单个文件项：展示文件名、格式、大小、预检状态、警告和移除入口。
  * 失败/被拒绝的文件带失败标识，不能被选中进入任务提交。
  */
-import { Button, Tag, Tooltip } from 'antd';
 import { CloseOutlined } from '@ant-design/icons';
+import { Button, Tag, Tooltip } from 'antd';
+
+import { withoutWarningWording } from '../../lib/text/neutralize';
 
 import type { FileRole, UploadRecord, UploadStatus } from '../../lib/api/types';
 import { formatBytes } from './validation';
@@ -81,7 +83,7 @@ export function FileDockItem({ item, onRemove }: FileDockItemProps) {
         {warnings.length > 0 ? (
           <ul className="file-dock-item__warnings">
             {warnings.map((warning) => (
-              <li key={warning}>{warning}</li>
+              <li key={warning}>{withoutWarningWording(warning)}</li>
             ))}
           </ul>
         ) : null}

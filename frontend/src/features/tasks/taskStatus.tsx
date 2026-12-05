@@ -8,7 +8,6 @@ import {
   StopOutlined,
   SyncOutlined,
   WarningFilled,
-  WarningOutlined,
 } from '@ant-design/icons';
 import type { ReactNode } from 'react';
 
@@ -69,9 +68,9 @@ const TASK_STATUS_META: Record<TaskStatus, TaskStatusMeta> = {
     icon: <WarningFilled />,
   },
   warning: {
-    label: '有警告',
-    tone: 'warning',
-    icon: <WarningOutlined />,
+    label: '已完成',
+    tone: 'success',
+    icon: <CheckCircleFilled />,
   },
   failed: {
     label: '失败',

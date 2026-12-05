@@ -231,7 +231,7 @@ describe('按产物格式选择预览器（Design.md §6.12）', () => {
     expect(screen.getByRole('button', { name: '加载大图' })).toBeTruthy();
   });
 
-  it('清单警告在预览区常驻显示', async () => {
+  it('清单提示在预览区常驻显示', async () => {
     const loadManifest = vi.fn(async () =>
       makeManifest({
         warnings: [
@@ -245,6 +245,6 @@ describe('按产物格式选择预览器（Design.md §6.12）', () => {
     );
 
     expect(await screen.findByText('第 1 页字体回退为宋体')).toBeTruthy();
-    expect(screen.getByLabelText('预览警告')).toBeTruthy();
+    expect(screen.getByLabelText('预览说明')).toBeTruthy();
   });
 });

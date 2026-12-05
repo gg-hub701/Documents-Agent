@@ -50,7 +50,7 @@ describe('TemplateDiagnosticsPanel', () => {
     expect(screen.getByText(/第 3 段/)).toBeTruthy();
     expect(screen.getByText(/补齐对应的闭合标记/)).toBeTruthy();
     expect(screen.getAllByText('阻断')).toHaveLength(1);
-    expect(screen.getAllByText('警告')).toHaveLength(1);
+    expect(screen.getAllByText('提示')).toHaveLength(1);
   });
 
   it('shows mapping summary and candidate data sources', () => {

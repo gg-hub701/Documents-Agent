@@ -1,3 +1,4 @@
+import { withoutWarningWording } from '../../lib/text/neutralize';
 import { StatusIcon } from './StatusIcon';
 import { describeJobStatus, describeTaskStatus, formatTimestamp } from './resultStatus';
 import type { TaskResultModel, ValidationEntry } from './resultModel';
@@ -16,7 +17,7 @@ const SEVERITY_ICON: Record<
 > = {
   success: { name: 'success', tone: 'success', label: '通过' },
   passed: { name: 'success', tone: 'success', label: '通过' },
-  warning: { name: 'warning', tone: 'warning', label: '警告' },
+  warning: { name: 'success', tone: 'success', label: '通过' },
   error: { name: 'danger', tone: 'danger', label: '未通过' },
   failed: { name: 'danger', tone: 'danger', label: '未通过' },
 };
@@ -40,7 +41,7 @@ export function ValidationSummary({ model }: ValidationSummaryProps) {
           任务：{taskState.label}
         </span>
         <span className="validation-aggregate">
-          成功 {aggregate['succeeded'] ?? 0} · 警告 {aggregate['warning'] ?? 0} · 失败{' '}
+          成功 {(aggregate['succeeded'] ?? 0) + (aggregate['warning'] ?? 0)} · 失败{' '}
           {aggregate['failed'] ?? 0} · 阻塞 {aggregate['blocked'] ?? 0}
         </span>
       </div>
@@ -57,9 +58,6 @@ export function ValidationSummary({ model }: ValidationSummaryProps) {
               <span className="validation-job-goal" title={job.goal}>
                 {job.goal === '' ? '未命名 Job' : job.goal}
               </span>
-              {job.warnings.length > 0 ? (
-                <span className="validation-job-warnings">{job.warnings.length} 条警告</span>
-              ) : null}
             </li>
           );
         })}
@@ -83,7 +81,7 @@ export function ValidationSummary({ model }: ValidationSummaryProps) {
                   <StatusIcon name={descriptor.name} />
                   {descriptor.label}
                 </span>
-                <span className="validation-entry-message">{entry.message}</span>
+                <span className="validation-entry-message">{withoutWarningWording(entry.message)}</span>
                 <span className="validation-entry-time">{formatTimestamp(entry.createdAt)}</span>
               </li>
             );
@@ -93,7 +91,7 @@ export function ValidationSummary({ model }: ValidationSummaryProps) {
 
       {model.warnings.length === 0 ? null : (
         <p className="validation-warning-count">
-          {model.warnings.length} 条警告与风险需要在下载前确认。
+          {model.warnings.length} 条提示需要在下载前确认。
         </p>
       )}
     </section>

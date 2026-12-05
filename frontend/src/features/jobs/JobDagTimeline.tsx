@@ -220,7 +220,7 @@ function JobDagNodeView({ node }: { node: JobDagNode }) {
             </ul>
             {node.warningAt ? (
               <time dateTime={node.warningAt}>
-                警告于 {formatClock(node.warningAt)}
+                提示于 {formatClock(node.warningAt)}
               </time>
             ) : null}
           </div>
@@ -268,7 +268,6 @@ function summaryLabel(
     summary.interrupted > 0
       ? `${summary.interrupted} 个步骤中断`
       : null,
-    summary.warning > 0 ? `${summary.warning} 个步骤有警告` : null,
   ].filter((part): part is string => part !== null);
   if (parts.length > 0) return parts.join(' · ');
   return '所有步骤已结束';
@@ -283,7 +282,7 @@ function toolStatusLabel(
     case 'succeeded':
       return '完成';
     case 'warning':
-      return '完成（有警告）';
+      return '完成';
     case 'failed':
       return '失败';
   }

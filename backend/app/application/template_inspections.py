@@ -223,6 +223,4 @@ def _diagnosis_severity(status: str) -> str:
 def _status_label(status: str) -> str:
     if status == "blocked":
         return "未通过"
-    if status == "warning":
-        return "有警告"
     return "通过"

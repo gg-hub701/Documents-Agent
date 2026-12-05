@@ -256,10 +256,10 @@ export function ResultsPanelView({
         </div>
 
         {model.warnings.length > 0 ? (
-          <ul className="results-warnings" aria-label="任务级警告">
+          <ul className="results-warnings" aria-label="任务提示">
             {model.warnings.map((warning, index) => (
               <li key={`${warning.source}-${warning.jobId ?? 'task'}-${index}`}>
-                <StatusIcon name="warning" />
+                <StatusIcon name="idle" />
                 <span>{warning.message}</span>
               </li>
             ))}

@@ -160,7 +160,7 @@ def _summarize_snapshot(
             },
         )
     if snapshot.warnings:
-        lines.append("警告：" + "、".join(snapshot.warnings))
+        lines.append("提示：" + "、".join(snapshot.warnings))
     return "\n\n".join(lines), citations
 
 

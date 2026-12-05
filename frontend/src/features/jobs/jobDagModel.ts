@@ -1,3 +1,4 @@
+import { withoutWarningWording } from '../../lib/text/neutralize';
 import type {
   ExecutionEvent,
   JobStatus,
@@ -239,7 +240,7 @@ export function buildJobDagModel({
         waitingAt: firstEventAt(jobEvents, 'job.waiting'),
         repairRounds: repairState.rounds,
         lastRepairAt: repairState.lastAt,
-        warnings: [...(job.warnings ?? [])],
+        warnings: (job.warnings ?? []).map(withoutWarningWording),
         warningAt,
         tools: toolSteps(job.job_id, jobEvents),
       };

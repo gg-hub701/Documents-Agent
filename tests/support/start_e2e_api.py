@@ -112,6 +112,28 @@ def main() -> None:
         async def vision(self, *_args: object, **_kwargs: object) -> Any:
             raise RuntimeError("E2E gateway does not implement vision")
 
+        async def report(self, context: Any, schema: Any) -> Any:
+            steps = context.get("steps")
+            step_count = len(steps) if isinstance(steps, list) else 0
+            status = str(context.get("turn_status") or "succeeded")
+            failure = context.get("failure")
+            reason = (
+                str(failure.get("message"))
+                if isinstance(failure, dict) and failure.get("message")
+                else None
+            )
+            failed = status in {"failed", "interrupted"}
+            return schema.model_validate(
+                {
+                    "headline": "本轮执行失败" if failed else "本轮已完成",
+                    "body": (
+                        f"· 共 {step_count} 个步骤\n"
+                        "· 详细结论见上一条回答"
+                    ),
+                    "failure_reason": reason,
+                },
+            )
+
     base_lifespan = app.router.lifespan_context
 
     @asynccontextmanager
