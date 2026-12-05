@@ -13,6 +13,7 @@ the service falls back to a deterministic template built from the same facts.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, cast
@@ -41,6 +42,20 @@ WARNING_WORD = "警告"
 WARNING_REPLACEMENT = "提示"
 
 _READ_ANSWER_KINDS = frozenset({"read_answer", "office_read_answer"})
+
+# Source markers such as ``[notes.txt line:1-3]`` belong to the answer message
+# the user already sees; repeating them inside the report is noise.
+_CITATION = re.compile(
+    r"\[[^\[\]\n]{1,200}?"
+    r"(?:"
+    r"line:\d+(?:-\d+)?"
+    r"|paragraph:\d+"
+    r"|body:\d+"
+    r"|table:\d+"
+    r"|slide:\d+(?::[a-z]+)?"
+    r"|[^\[\]\s!]+![A-Z]+\d+(?::[A-Z]+\d+)?"
+    r")\]"
+)
 
 _JOB_TYPE_LABELS = {
     "read": "读取",
@@ -269,7 +284,7 @@ class TurnReportService:
                 raw_summary = invocation.result_json.get("summary")
                 if isinstance(raw_summary, str) and raw_summary.strip():
                     summaries_by_job.setdefault(invocation.job_id, []).append(
-                        _clip(raw_summary, MAX_TEXT_CHARS),
+                        _clip(_sanitize(raw_summary), MAX_TEXT_CHARS),
                     )
 
             job_facts = tuple(
@@ -294,7 +309,7 @@ class TurnReportService:
             answers = tuple(
                 (
                     goals_by_job.get(str(message.metadata_json.get("job_id", "")), "读取结论"),
-                    _clip(message.content, MAX_ANSWER_CHARS),
+                    _clip(_sanitize(message.content), MAX_ANSWER_CHARS),
                 )
                 for message in messages
                 if message.role == "assistant"
@@ -400,9 +415,15 @@ def _clip(value: str, limit: int) -> str:
 
 
 def _sanitize(value: str) -> str:
-    """The UI must never show the word "警告"; reports use a neutral word."""
+    """Neutral wording plus no duplicated source markers.
 
-    return value.replace(WARNING_WORD, WARNING_REPLACEMENT)
+    The UI must never show the word "警告"; reports use a neutral word. Source
+    markers such as ``[notes.txt line:1-3]`` already live in the answer
+    message, so the report drops them instead of repeating the excerpt.
+    """
+
+    cleaned = _CITATION.sub("", value)
+    return cleaned.replace(WARNING_WORD, WARNING_REPLACEMENT)
 
 
 def _artifact_label(artifact: Artifact) -> str:
@@ -479,9 +500,9 @@ def _fallback_draft(facts: _ReportFacts) -> ReportDraft:
     if facts.answers:
         lines.append("")
         lines.append("读取结论")
-        for goal, text in facts.answers:
-            lines.append(goal)
-            lines.append(text)
+        lines.append(
+            f"- 已在上面给出 {len(facts.answers)} 条带来源定位的回答，这里不再重复。"
+        )
 
     return ReportDraft(
         content="\n".join(lines).strip(),

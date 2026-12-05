@@ -264,3 +264,112 @@ def _claimed(task_id: str, turn_id: str) -> ClaimedTask:
         worker_id="worker-test",
         lease_expires_at=datetime(2026, 12, 5, tzinfo=UTC),
     )
+
+@pytest.mark.asyncio
+async def test_fallback_report_does_not_repeat_the_read_answer(
+    tmp_path: Path,
+) -> None:
+    """The answer message already shows the excerpt; the report must not echo it."""
+
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    task_id, turn_id, _ = create_task_with_turn(database.sessions)
+    answer = (
+        "《notes.txt》共 3 行、33 字符（编码 utf-8）。\n"
+        "[notes.txt line:1-3]\n"
+        "第一行：季度目标\n第二行：成本下降 8%"
+    )
+    with database.sessions() as session:
+        session.add(
+            Job(
+                task_id=task_id,
+                turn_id=turn_id,
+                plan_index=0,
+                job_type="read",
+                goal="读取 notes.txt",
+                status=JobStatus.SUCCEEDED.value,
+                dependency_state="ready",
+                execution_spec_json={"plan_job_id": "read-1"},
+            ),
+        )
+        session.add(
+            Message(
+                task_id=task_id,
+                turn_id=turn_id,
+                role="assistant",
+                content=answer,
+                metadata_json={"kind": "read_answer", "job_id": "read-1"},
+                created_at=clock.now(),
+            ),
+        )
+        session.commit()
+
+    service = TurnReportService(
+        session_factory=database.sessions,
+        gateway=FakeModelGateway(responses={}),
+        clock=clock,
+    )
+    written = await service.write_turn_report(
+        task_id=task_id,
+        turn_id=turn_id,
+        turn_status=TurnStatus.SUCCEEDED,
+    )
+
+    assert written is True
+    report = _reports(database, task_id)[0]
+    assert report.metadata_json["source"] == "fallback"
+    assert "读取结论" in report.content
+    assert "第一行：季度目标" not in report.content
+    assert "[notes.txt line:1-3]" not in report.content
+
+
+@pytest.mark.asyncio
+async def test_model_report_drops_source_markers(tmp_path: Path) -> None:
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    task_id, turn_id, _ = create_task_with_turn(database.sessions)
+    with database.sessions() as session:
+        session.add(
+            Job(
+                task_id=task_id,
+                turn_id=turn_id,
+                plan_index=0,
+                job_type="read",
+                goal="读取 notes.txt",
+                status=JobStatus.SUCCEEDED.value,
+                dependency_state="ready",
+                execution_spec_json={"plan_job_id": "read-1"},
+            ),
+        )
+        session.commit()
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.REPORT: {
+                "headline": "已完成读取",
+                "body": (
+                    "结论\n"
+                    "· 见 [notes.txt line:1-3] 与 [data.xlsx Sheet1!A1:B2]\n"
+                    "· 存在 1 条警告"
+                ),
+                "failure_reason": None,
+            },
+        },
+    )
+    service = TurnReportService(
+        session_factory=database.sessions,
+        gateway=gateway,
+        clock=clock,
+    )
+
+    written = await service.write_turn_report(
+        task_id=task_id,
+        turn_id=turn_id,
+        turn_status=TurnStatus.SUCCEEDED,
+    )
+
+    assert written is True
+    content = _reports(database, task_id)[0].content
+    assert "[notes.txt line:1-3]" not in content
+    assert "Sheet1!A1" not in content
+    assert "警告" not in content
+    assert "提示" in content
