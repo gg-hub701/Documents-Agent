@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 
 import type { ExecutionEvent, TaskDetail } from '../../lib/api/types';
 import { TASK_EVENT_QUERY_KEYS } from '../../lib/sse/taskEvents';
-import { JobTimeline } from '../jobs/JobTimeline';
+import { JobDagTimelineView } from '../jobs/JobDagTimeline';
 import { InstructionDock } from './InstructionDock';
 import { buildConversationModel } from './messageModel';
 import { TaskContextBar } from './TaskContextBar';
@@ -165,7 +165,16 @@ export function ConversationPanel({
           </section>
         ))}
 
-        <JobTimeline jobs={detail.jobs ?? []} />
+        <JobDagTimelineView
+          jobs={detail.jobs ?? []}
+          events={eventsQuery.data ?? []}
+          publishedArtifactIds={(detail.artifacts ?? [])
+            .filter((artifact) => artifact.state === 'published')
+            .map((artifact) => artifact.artifact_id)}
+          publishedGroupIds={(detail.result_groups ?? [])
+            .filter((group) => group.state === 'published')
+            .map((group) => group.result_group_id)}
+        />
       </div>
 
       <footer className="conversation__dock">

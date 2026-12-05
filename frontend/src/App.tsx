@@ -39,7 +39,7 @@ import {
   canStartNewTurn,
   newTurnDisabledReason,
 } from './features/conversation/turnAvailability';
-import { JobTimeline } from './features/jobs/JobTimeline';
+import { JobDagTimeline } from './features/jobs/JobDagTimeline';
 import { usePreviewStore } from './features/preview/previewStore';
 import { FileDock } from './features/uploads/FileDock';
 import type { UploadItem } from './features/uploads/FileDockItem';
@@ -215,7 +215,16 @@ function WorkspacePage({ taskId }: { taskId?: string }) {
 
             {activeView === 'timeline' ? (
               taskId && taskQuery.data ? (
-                <JobTimeline jobs={taskQuery.data.jobs ?? []} />
+                <JobDagTimeline
+                  jobs={taskQuery.data.jobs ?? []}
+                  taskId={taskId}
+                  publishedArtifactIds={(taskQuery.data.artifacts ?? [])
+                    .filter((artifact) => artifact.state === 'published')
+                    .map((artifact) => artifact.artifact_id)}
+                  publishedGroupIds={(taskQuery.data.result_groups ?? [])
+                    .filter((group) => group.state === 'published')
+                    .map((group) => group.result_group_id)}
+                />
               ) : (
                 <div className="panel-placeholder">
                   <div>
