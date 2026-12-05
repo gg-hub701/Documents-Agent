@@ -3,8 +3,7 @@ from pathlib import Path
 
 import pytest
 from app.api.schemas.uploads import SupportedFormat
-
-from backend.app.worker.tool_registry import (
+from app.worker.tool_registry import (
     ToolDispatchError,
     ToolRegistry,
     ToolResult,
