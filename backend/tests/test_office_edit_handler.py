@@ -8,6 +8,7 @@ from uuid import uuid4
 import openpyxl
 import pytest
 from app.api.schemas.uploads import SupportedFormat
+from app.infrastructure.model_gateway.errors import ModelErrorCode, ModelGatewayError
 from app.infrastructure.model_gateway.fake import FakeModelGateway
 from app.infrastructure.model_gateway.gateway import ModelOperation
 from app.infrastructure.office.gate import OfficeComGate
@@ -193,4 +194,75 @@ async def test_invalid_edit_plan_does_not_create_output(tmp_path: Path) -> None:
 
     assert result.status == "failed"
     assert result.error_code == "MODEL_OUTPUT_INVALID"
+    assert result.output_path is None
+
+
+@pytest.mark.asyncio
+async def test_reader_failure_does_not_expose_absolute_path(tmp_path: Path) -> None:
+    source = tmp_path / "broken.docx"
+    source.write_bytes(b"not a zip")
+    gateway = FakeModelGateway()
+
+    result = await OfficeEditHandler().execute(make_edit_context(source, "docx", gateway))
+
+    assert result.status == "failed"
+    assert result.error_code == "DOCX_READ_FAILED"
+    assert result.error_message == "Office 文档编辑失败"
+    assert str(tmp_path) not in result.summary
+    assert result.output_path is None
+
+
+@pytest.mark.asyncio
+async def test_model_failure_does_not_expose_absolute_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source.docx"
+    Document().save(source)
+    gateway = FakeModelGateway()
+
+    async def fail_generate_spec(context: object, output_schema: object) -> None:
+        del context, output_schema
+        raise ModelGatewayError(
+            ModelErrorCode.MODEL_REQUEST_FAILED,
+            f"model failed at {source}",
+        )
+
+    monkeypatch.setattr(gateway, "generate_spec", fail_generate_spec)
+
+    result = await OfficeEditHandler().execute(make_edit_context(source, "docx", gateway))
+
+    assert result.status == "failed"
+    assert result.error_code == "MODEL_OUTPUT_INVALID"
+    assert result.error_message == "模型未能生成有效的编辑计划"
+    assert str(tmp_path) not in result.summary
+    assert result.output_path is None
+
+
+@pytest.mark.asyncio
+async def test_powerpoint_non_picture_operation_with_image_path_is_rejected(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source.pptx"
+    Presentation().save(source)
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.GENERATE_SPEC: {
+                "operations": [
+                    {
+                        "operation": "replace_shape_text",
+                        "slide_index": 0,
+                        "shape_id": 1,
+                        "text": "New title",
+                        "image_path": "/tmp/secret.png",
+                    },
+                ],
+            },
+        },
+    )
+
+    result = await OfficeEditHandler().execute(make_edit_context(source, "pptx", gateway))
+
+    assert result.status == "failed"
+    assert result.error_code == "EDIT_OPERATION_UNSUPPORTED"
     assert result.output_path is None

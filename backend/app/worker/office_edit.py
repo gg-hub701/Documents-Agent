@@ -22,6 +22,9 @@ from app.documents.word.reader import read_word_snapshot
 from app.infrastructure.model_gateway.errors import ModelGatewayError
 from app.worker.tool_registry import ResolvedInput, ToolContext, ToolResult
 
+_MODEL_OUTPUT_INVALID_MESSAGE = "模型未能生成有效的编辑计划"
+_DOCUMENT_EDIT_FAILED_MESSAGE = "Office 文档编辑失败"
+
 _PLAN_TYPES: dict[SupportedFormat, type[BaseModel]] = {
     SupportedFormat.DOCX: WordEditPlan,
     SupportedFormat.XLSX: ExcelTransformPlan,
@@ -158,8 +161,16 @@ class OfficeEditHandler:
                 _edit_context(context, source, snapshot),
                 _PLAN_TYPES[source.format],
             )
-        except ModelGatewayError as exc:
-            return ToolResult.failed("MODEL_OUTPUT_INVALID", exc.message)
+        except ModelGatewayError:
+            return ToolResult.failed(
+                "MODEL_OUTPUT_INVALID",
+                _MODEL_OUTPUT_INVALID_MESSAGE,
+            )
+        except DocumentToolError as exc:
+            return ToolResult.failed(
+                exc.code,
+                _DOCUMENT_EDIT_FAILED_MESSAGE,
+            )
         if isinstance(plan, PowerPointEditPlan) and any(
             operation.operation == "add_picture" or operation.image_path
             for operation in plan.operations
@@ -178,7 +189,10 @@ class OfficeEditHandler:
                 output,
             )
         except DocumentToolError as exc:
-            return ToolResult.failed(exc.code, exc.message)
+            return ToolResult.failed(
+                exc.code,
+                _DOCUMENT_EDIT_FAILED_MESSAGE,
+            )
         return ToolResult(
             status="warning" if warnings or snapshot.warnings else "succeeded",
             summary=f"已生成 {source.original_name} 的编辑副本",
