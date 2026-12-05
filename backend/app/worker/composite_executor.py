@@ -355,8 +355,19 @@ class CompositeJobExecutor:
                 )
             else:
                 publish_started = True
-                published_edit = self._publisher.publish_edit(context, result)
-                if published_edit.validation_status == "failed":
+                if result.outputs:
+                    published_multi = self._publisher.publish_outputs(
+                        context,
+                        result,
+                    )
+                    validation_status = published_multi.validation_status
+                else:
+                    published_edit = self._publisher.publish_edit(
+                        context,
+                        result,
+                    )
+                    validation_status = published_edit.validation_status
+                if validation_status == "failed":
                     # Validation failures are the only repair-loop entry point:
                     # the Job stays schedulable for another attempt until the
                     # repair round budget is spent.
@@ -367,7 +378,7 @@ class CompositeJobExecutor:
                     )
                 elif (
                     result.status == "warning"
-                    or published_edit.validation_status == "warning"
+                    or validation_status == "warning"
                 ):
                     outcome = JobExecutionOutcome.warning(
                         result.summary,

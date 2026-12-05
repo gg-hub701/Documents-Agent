@@ -7,9 +7,18 @@ from pathlib import Path
 
 from app.api.schemas.uploads import SupportedFormat
 from app.conversion.engine import ConversionRequest, convert_document
-from app.worker.tool_registry import ToolContext, ToolResult
+from app.conversion.text_table import export_xlsx_sheets_to_csv
+from app.worker.tool_registry import ToolContext, ToolOutput, ToolResult
 
-_CONVERSION_FAILURE = "文档转 PDF 失败"
+_CONVERSION_FAILURE = "文档转换失败"
+_ALLOWED_PAIRS = frozenset(
+    {
+        (SupportedFormat.DOCX, SupportedFormat.PDF),
+        (SupportedFormat.PPTX, SupportedFormat.PDF),
+        (SupportedFormat.CSV, SupportedFormat.XLSX),
+        (SupportedFormat.XLSX, SupportedFormat.CSV),
+    },
+)
 
 
 class DocumentConversionHandler:
@@ -20,14 +29,6 @@ class DocumentConversionHandler:
                 "PDF 转换 Job 必须恰好包含一个输入文件",
             )
         source = context.inputs[0]
-        if source.format not in {
-            SupportedFormat.DOCX,
-            SupportedFormat.PPTX,
-        }:
-            return ToolResult.failed(
-                "TOOL_NOT_REGISTERED",
-                f"不支持的 PDF 转换来源格式: {source.format.value}",
-            )
         try:
             target_format = SupportedFormat(context.request.target_format or "")
         except ValueError:
@@ -35,19 +36,25 @@ class DocumentConversionHandler:
                 "TOOL_NOT_REGISTERED",
                 "PDF 转换目标格式不受支持",
             )
-        if target_format is not SupportedFormat.PDF:
+        if (source.format, target_format) not in _ALLOWED_PAIRS:
             return ToolResult.failed(
                 "TOOL_NOT_REGISTERED",
-                "本批只支持转换为 PDF",
+                "不支持的文档转换组合",
             )
 
-        output = context.staged_dir / "result.pdf"
+        if (
+            source.format is SupportedFormat.XLSX
+            and target_format is SupportedFormat.CSV
+        ):
+            return await _convert_xlsx_to_csv(context)
+
+        output = context.staged_dir / f"result.{target_format.value}"
         request = ConversionRequest(
             source_path=source.path,
             output_path=output,
             workspace_root=context.workspace_root,
             source_format=source.format,
-            target_format=SupportedFormat.PDF,
+            target_format=target_format,
         )
         try:
             result = await asyncio.to_thread(
@@ -64,9 +71,12 @@ class DocumentConversionHandler:
         warnings = tuple(result.warnings)
         return ToolResult(
             status="warning" if warnings else "succeeded",
-            summary=f"已将 {_display_name(source.original_name)} 转换为 PDF",
+            summary=(
+                f"已将 {_display_name(source.original_name)} "
+                f"转换为 {target_format.value.upper()}"
+            ),
             output_path=output_path,
-            output_format=SupportedFormat.PDF,
+            output_format=target_format,
             warnings=warnings,
             evidence={
                 "source_sha256": result.source_hash,
@@ -75,6 +85,45 @@ class DocumentConversionHandler:
                 "manifest": result.manifest,
             },
         )
+
+
+async def _convert_xlsx_to_csv(context: ToolContext) -> ToolResult:
+    source = context.inputs[0]
+    try:
+        exports = await asyncio.to_thread(
+            export_xlsx_sheets_to_csv,
+            source.path,
+            context.staged_dir,
+        )
+    except Exception:
+        return ToolResult.failed("TOOL_FAILED", _CONVERSION_FAILURE)
+    if not exports:
+        return ToolResult.failed("TOOL_FAILED", _CONVERSION_FAILURE)
+    warnings = tuple(
+        dict.fromkeys(
+            warning
+            for export in exports
+            for warning in export.warnings
+        ),
+    )
+    return ToolResult(
+        status="warning" if warnings else "succeeded",
+        summary=(
+            f"已将 {_display_name(source.original_name)} 的 "
+            f"{len(exports)} 个工作表导出为 CSV"
+        ),
+        output_format=SupportedFormat.CSV,
+        outputs=tuple(
+            ToolOutput(path=export.path, label=export.label)
+            for export in exports
+        ),
+        warnings=warnings,
+        evidence={
+            "source_sha256": source.sha256,
+            "sheet_count": len(exports),
+            "sheet_names": [Path(export.label).stem for export in exports],
+        },
+    )
 
 
 def _staged_output(output: Path, staged_dir: Path) -> Path | None:
