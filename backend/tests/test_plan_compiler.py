@@ -279,6 +279,44 @@ def test_edit_conversion_attaches_to_the_edited_intermediate() -> None:
     assert convert.operation.arguments["source_format"] == "docx"
 
 
+def test_conversion_before_edit_edits_the_converted_artifact() -> None:
+    orders = profile(name="orders.csv", file_format="csv")
+    plan = _compile(
+        intent_payload(
+            file_ids=(orders.file_id,),
+            task_kinds=("convert", "edit"),
+            steps=[
+                {
+                    "task_kind": "convert",
+                    "goal": "将订单 CSV 转换为 Excel",
+                },
+                {
+                    "task_kind": "edit",
+                    "goal": "在 Excel 中清理、去重、汇总并绘制柱状图",
+                },
+            ],
+            outputs=[{"label": "订单汇总.xlsx", "format": "xlsx"}],
+            conversion_targets=[
+                {"source_format": "csv", "target_format": "xlsx"},
+            ],
+        ),
+        _roles(orders),
+        (orders,),
+    )
+
+    assert plan.order == ("convert-1", "edit-1")
+    convert = plan.dag.by_id()["convert-1"]
+    edit = plan.dag.by_id()["edit-1"]
+    assert convert.input_refs[0].kind == "uploaded_file"
+    assert convert.output is not None
+    assert convert.output.format is SupportedFormat.XLSX
+    assert edit.depends_on == ["convert-1"]
+    assert edit.input_refs[0].kind == "job_artifact"
+    assert edit.input_refs[0].id == "convert-1"
+    assert edit.output is not None
+    assert edit.output.format is SupportedFormat.XLSX
+
+
 def test_two_docx_edits_create_one_job_per_file() -> None:
     first = profile(name="a.docx", file_format="docx")
     second = profile(name="b.docx", file_format="docx")
