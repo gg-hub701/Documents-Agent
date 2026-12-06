@@ -3,13 +3,18 @@
 
 from __future__ import annotations
 
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
 from app.api.schemas.tasks import TaskStatus
 from app.infrastructure.db.models.job import Job
 from app.worker.lease import LeaseManager, default_worker_id
 from sqlalchemy import select, update
+from sqlalchemy.exc import OperationalError
 
 from backend.tests.support.agent_fixtures import (
     FIXED_NOW,
@@ -104,6 +109,96 @@ def test_heartbeat_extends_only_an_owned_lease(tmp_path: Path) -> None:
     assert extended == FIXED_NOW + timedelta(seconds=60)
     assert stolen is None
     assert owner.holds_lease(claimed.task_id) is True
+
+
+def test_heartbeat_propagates_non_lock_database_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    create_task_with_turn(database.sessions)
+    manager = _manager(database, clock, "worker-a")
+    claimed = manager.claim_next()
+    assert claimed is not None
+
+    @contextmanager
+    def failing_session() -> Iterator[None]:
+        raise OperationalError(
+            "UPDATE tasks",
+            {},
+            sqlite3.OperationalError("disk I/O error"),
+        )
+        yield
+
+    monkeypatch.setattr(manager, "_session_factory", failing_session)
+
+    with pytest.raises(OperationalError):
+        manager.heartbeat(claimed.task_id)
+
+
+def test_heartbeat_reports_the_persisted_deadline_when_a_lock_is_transient(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    create_task_with_turn(database.sessions)
+    manager = _manager(database, clock, "worker-a")
+    claimed = manager.claim_next()
+    assert claimed is not None
+    calls = 0
+
+    @contextmanager
+    def locked_then_real() -> Iterator[object]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OperationalError(
+                "UPDATE tasks",
+                {},
+                sqlite3.OperationalError("database is locked"),
+            )
+        with database.sessions() as session:
+            yield session
+
+    monkeypatch.setattr(manager, "_session_factory", locked_then_real)
+    clock.advance(10)
+
+    renewed = manager.heartbeat(claimed.task_id)
+
+    assert renewed == claimed.lease_expires_at
+
+
+def test_heartbeat_returns_none_when_a_lock_outlives_the_lease(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = prepare_database(tmp_path)
+    clock = fixed_clock()
+    create_task_with_turn(database.sessions)
+    manager = _manager(database, clock, "worker-a")
+    claimed = manager.claim_next()
+    assert claimed is not None
+    calls = 0
+
+    @contextmanager
+    def locked_then_real() -> Iterator[object]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OperationalError(
+                "UPDATE tasks",
+                {},
+                sqlite3.OperationalError("database is locked"),
+            )
+        with database.sessions() as session:
+            yield session
+
+    monkeypatch.setattr(manager, "_session_factory", locked_then_real)
+    clock.advance(61)
+
+    assert manager.heartbeat(claimed.task_id) is None
 
 
 def test_release_frees_the_lease_for_the_next_cycle(tmp_path: Path) -> None:

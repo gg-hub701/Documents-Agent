@@ -14,11 +14,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import uuid4
 
 from sqlalchemy import ColumnElement, CursorResult, func, or_, select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.schemas.tasks import JobStatus, TaskStatus, TurnStatus
@@ -170,22 +171,43 @@ class LeaseManager:
 
         now = self._clock.now()
         expires_at = now + timedelta(seconds=self._lease_seconds)
+        try:
+            with self._session_factory() as session:
+                statement = (
+                    update(Task)
+                    .where(
+                        Task.id == task_id,
+                        Task.lease_owner == self._worker_id,
+                        Task.status.in_(ACTIVE_TASK_STATUSES),
+                    )
+                    .values(lease_expires_at=expires_at, updated_at=now)
+                )
+                result = cast("CursorResult[Any]", session.execute(statement))
+                if result.rowcount != 1:
+                    session.rollback()
+                    return None
+                session.commit()
+                return expires_at
+        except OperationalError as exc:
+            if not _is_sqlite_lock_error(exc):
+                raise
+            # A lock can be transient while the local worker owns the write
+            # transaction. Do not report an extension that was never persisted:
+            # only continue when the database still confirms an unexpired lease.
+            deadline = self._owned_lease_deadline(task_id)
+            if deadline is not None and deadline.tzinfo is None:
+                deadline = deadline.replace(tzinfo=UTC)
+            return deadline if deadline is not None and deadline > now else None
+
+    def _owned_lease_deadline(self, task_id: str) -> datetime | None:
         with self._session_factory() as session:
-            statement = (
-                update(Task)
-                .where(
+            return session.scalar(
+                select(Task.lease_expires_at).where(
                     Task.id == task_id,
                     Task.lease_owner == self._worker_id,
                     Task.status.in_(ACTIVE_TASK_STATUSES),
-                )
-                .values(lease_expires_at=expires_at, updated_at=now)
+                ),
             )
-            result = cast("CursorResult[Any]", session.execute(statement))
-            if result.rowcount != 1:
-                session.rollback()
-                return None
-            session.commit()
-            return expires_at
 
     def holds_lease(self, task_id: str) -> bool:
         with self._session_factory() as session:
@@ -248,6 +270,15 @@ def _lease_free(now: datetime) -> ColumnElement[bool]:
         Task.lease_expires_at.is_(None),
         Task.lease_expires_at <= now,
     )
+
+
+def _is_sqlite_lock_error(error: OperationalError) -> bool:
+    original = error.orig
+    code = getattr(original, "sqlite_errorcode", None)
+    if code in {5, 6}:
+        return True
+    message = str(original or error).lower()
+    return "database is locked" in message or "database table is locked" in message
 
 
 def _interrupt_task(session: Session, task: Task, now: datetime) -> RecoveredTask:
