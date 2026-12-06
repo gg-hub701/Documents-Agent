@@ -8,6 +8,7 @@ import { TurnNotice } from './TurnNotice';
 import { Composer } from './Composer';
 import { renderMarkdown } from '../lib/markdown';
 import { formatBytes, formatTime } from '../lib/format';
+import { isDeliverableArtifact } from '../lib/artifacts';
 import { badgeOf, kindOf } from '../lib/ui';
 import type { Message } from '../types';
 
@@ -74,7 +75,8 @@ function Turn({ message, last }: { message: Message; last: boolean }) {
   const { state, active, actions } = useApp();
   const isUser = message.role === 'user';
   const running = message.streaming || (state.streaming && last && !isUser);
-  const hasArtifacts = (message.artifacts?.length ?? 0) > 0;
+  const deliverables = (message.artifacts ?? []).filter(isDeliverableArtifact);
+  const hasArtifacts = deliverables.length > 0;
 
   if (isUser) {
     const attachments = message.attachments ?? [];
@@ -133,7 +135,7 @@ function Turn({ message, last }: { message: Message; last: boolean }) {
 
       {message.clarification && <Clarification data={message.clarification} />}
 
-      {hasArtifacts && <ArtifactRows artifacts={message.artifacts!} />}
+      {hasArtifacts && <ArtifactRows artifacts={deliverables} />}
 
       {!running && !message.clarification && (
         <TurnNotice message={message} />

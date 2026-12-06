@@ -5,25 +5,41 @@ import { JOB_TYPE_LABEL, formatDuration } from '../lib/format';
 import { jobDuration } from '../lib/ui';
 
 const NODE: Record<string, string> = {
+  planned: 'step-node',
+  waiting_dependency: 'step-node',
   succeeded: 'step-node done',
   warning: 'step-node warn',
   failed: 'step-node err',
   blocked: 'step-node err',
+  interrupted: 'step-node err',
   running: 'step-node live',
+  analyzing: 'step-node live',
+  profiling_template: 'step-node live',
+  converting: 'step-node live',
+  generating: 'step-node live',
+  modifying: 'step-node live',
   validating: 'step-node live',
   repairing: 'step-node live',
 };
 
 const STATE: Record<string, { text: string; cls: string }> = {
+  planned: { text: '等待执行', cls: 'step-state' },
+  waiting_dependency: { text: '等待前置', cls: 'step-state' },
   running: { text: '进行中', cls: 'step-state live' },
+  analyzing: { text: '分析中', cls: 'step-state live' },
+  profiling_template: { text: '分析模板', cls: 'step-state live' },
+  converting: { text: '转换中', cls: 'step-state live' },
+  generating: { text: '生成中', cls: 'step-state live' },
+  modifying: { text: '修改中', cls: 'step-state live' },
   validating: { text: '验证中', cls: 'step-state live' },
   repairing: { text: '修复中', cls: 'step-state live' },
   warning: { text: '需确认', cls: 'step-state warn' },
   failed: { text: '未完成', cls: 'step-state err' },
   blocked: { text: '等待前置', cls: 'step-state err' },
+  interrupted: { text: '已中断', cls: 'step-state err' },
 };
 
-const DONE = new Set(['succeeded', 'warning', 'failed', 'blocked']);
+const DONE = new Set(['succeeded', 'warning', 'failed', 'blocked', 'interrupted']);
 
 export function RunCard({ jobs, title }: { jobs: Job[]; title?: string }) {
   const [openId, setOpenId] = useState<string | null>(null);
@@ -32,7 +48,12 @@ export function RunCard({ jobs, title }: { jobs: Job[]; title?: string }) {
 
   const done = jobs.filter((j) => DONE.has(j.status)).length;
   const finished = done === jobs.length;
-  const failed = jobs.some((j) => j.status === 'failed' || j.status === 'blocked');
+  const failed = jobs.some(
+    (j) =>
+      j.status === 'failed'
+      || j.status === 'blocked'
+      || j.status === 'interrupted',
+  );
 
   return (
     <section className={`run ${expanded ? 'run--open' : ''}`} aria-label="执行过程">

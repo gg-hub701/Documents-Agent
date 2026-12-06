@@ -468,6 +468,18 @@ def test_provider_config_reads_schema_replan_budget() -> None:
     )
     assert config.max_schema_replans == 3
 
+
+def test_provider_config_defaults_to_two_schema_replans() -> None:
+    config = OpenAICompatConfig.from_env(
+        env={
+            "MODEL_BASE_URL": "https://env.example/v1",
+            "MODEL_API_KEY": API_KEY,
+            "MODEL_TEXT_NAME": "env-text",
+        }
+    )
+
+    assert config.max_schema_replans == 2
+
     with pytest.raises(ModelConfigurationError):
         OpenAICompatConfig.from_env(
             env={

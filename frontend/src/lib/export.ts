@@ -5,6 +5,7 @@ import {
   artifactDownloadUrl,
   taskArchiveUrl,
 } from '../api/client';
+import { isDeliverableArtifact } from './artifacts';
 
 /* ---------- 下载 ---------- */
 export function downloadBlob(blob: Blob, filename: string): void {
@@ -339,7 +340,7 @@ export function exportSession(session: Session, format: ExportFormat): void {
 
 /** 批量下载：真实后端用 /tasks/{id}/archive 打包，本地未创建的任务回退到前端打包 */
 export function downloadArtifactsZip(session: Session): number {
-  const allowed = session.artifacts.filter((a) => a.kind === 'result');
+  const allowed = session.artifacts.filter(isDeliverableArtifact);
   if (!allowed.length) return 0;
   if (!session.id.startsWith('local-')) {
     triggerDownload(taskArchiveUrl(session.id), `${safeFileName(session.title)}_归档.zip`);

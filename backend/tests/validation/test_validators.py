@@ -14,6 +14,7 @@ from app.validation import (
     register_default_validators,
 )
 from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Pt, RGBColor
 from openpyxl import Workbook
 from openpyxl.chart import PieChart, Reference
@@ -210,6 +211,29 @@ def test_docx_validation_rejects_mismatched_run_and_paragraph_formatting(
 
     assert report.status == "failed"
     assert "DOCX_FORMAT_MISMATCH" in _codes(report)
+
+
+def test_docx_alignment_comparison_ignores_enum_case(tmp_path: Path) -> None:
+    source = tmp_path / "centered.docx"
+    document = Document()
+    paragraph = document.add_paragraph("Centered title")
+    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    document.save(str(source))
+
+    report = _run(
+        source,
+        SupportedFormat.DOCX,
+        expected={
+            "formatting": [
+                {
+                    "locator": {"part": "body", "paragraph_index": 0},
+                    "alignment": "center",
+                },
+            ],
+        },
+    )
+
+    assert report.status == "passed"
 
 
 def test_pptx_validation_rejects_mismatched_shape_text_formatting(

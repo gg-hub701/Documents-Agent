@@ -7,8 +7,9 @@ for HTTP payloads, but they are not part of the OpenAPI document yet (see
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from enum import StrEnum
-from typing import Self
+from typing import Self, cast
 from uuid import UUID
 
 from pydantic import Field, JsonValue, model_validator
@@ -83,6 +84,25 @@ class ClarificationIntent(IntentModel):
     suggested_answers: list[SuggestedAnswer] = Field(
         default_factory=list[SuggestedAnswer],
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_optional_payload(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        payload = cast("Mapping[str, object]", value)
+        required = payload.get("required")
+        if required is False or "required" not in payload:
+            normalized = dict(payload)
+            normalized.update(
+                {
+                    "required": False,
+                    "question": None,
+                    "suggested_answers": [],
+                },
+            )
+            return normalized
+        return dict(payload)
 
     @model_validator(mode="after")
     def _clarification_shape(self) -> Self:

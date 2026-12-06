@@ -7,6 +7,7 @@ file id must already belong to the task.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from uuid import UUID
@@ -15,6 +16,7 @@ from pydantic import JsonValue
 
 from app.agent.context import UntrustedDocument, build_context
 from app.agent.intent import (
+    ClarificationIntent,
     FileRoleCandidate,
     Intent,
     IntentFile,
@@ -24,7 +26,8 @@ from app.agent.intent import (
 )
 from app.agent.roles import FileProfile, detect_role_candidates, selected_role_for
 from app.api.errors import ErrorCode
-from app.api.schemas.uploads import FileRole
+from app.api.schemas.uploads import FileRole, SupportedFormat
+from app.conversion.registry import default_conversion_registry
 from app.infrastructure.model_gateway import (
     ModelErrorCode,
     ModelGateway,
@@ -34,6 +37,28 @@ from app.scheduling.errors import DomainError
 from app.scheduling.plan import PlanLimits
 
 LOW_CONFIDENCE_THRESHOLD = 0.5
+_CONVERSION_REGISTRY = default_conversion_registry()
+_IMAGE_FORMATS = frozenset(
+    {
+        SupportedFormat.PNG,
+        SupportedFormat.JPEG,
+        SupportedFormat.WEBP,
+    },
+)
+_FORMAT_SYNONYMS = {
+    "docx": SupportedFormat.DOCX,
+    "xlsx": SupportedFormat.XLSX,
+    "pptx": SupportedFormat.PPTX,
+    "pdf": SupportedFormat.PDF,
+    "csv": SupportedFormat.CSV,
+    "md": SupportedFormat.MD,
+    "markdown": SupportedFormat.MD,
+    "txt": SupportedFormat.TXT,
+    "png": SupportedFormat.PNG,
+    "jpg": SupportedFormat.JPEG,
+    "jpeg": SupportedFormat.JPEG,
+    "webp": SupportedFormat.WEBP,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +161,7 @@ def reconcile_intent(
             details={"unknown_file_ids": unknown},
         )
 
+    intent = _reconcile_clarification_capabilities(intent, files)
     declared = {item.file_id: item for item in intent.files}
     roles: dict[UUID, FileRole] = {}
     assumptions: list[str] = []
@@ -158,6 +184,95 @@ def reconcile_intent(
         roles=roles,
         assumptions=tuple(assumptions),
     )
+
+
+def _reconcile_clarification_capabilities(
+    intent: Intent,
+    files: tuple[FileProfile, ...],
+) -> Intent:
+    clarification = intent.clarification
+    if not clarification.required or not files:
+        return intent
+    allowed = {
+        target
+        for profile in files
+        for target in SupportedFormat
+        if target is not profile.format
+        and (
+            profile.format not in _IMAGE_FORMATS
+            or target in _IMAGE_FORMATS
+        )
+        and _CONVERSION_REGISTRY.supports_conversion(profile.format, target)
+    }
+    if not allowed:
+        return intent
+    mentions_format = any(
+        _mentioned_formats(answer) for answer in clarification.suggested_answers
+    )
+    if not mentions_format:
+        return intent
+    filtered = [
+        answer
+        for answer in clarification.suggested_answers
+        if not (mentioned := _mentioned_formats(answer))
+        or mentioned <= allowed
+    ]
+    if len(filtered) < 2:
+        generated = _deterministic_conversion_answers(allowed)
+        if len(generated) >= 2:
+            filtered = generated
+    if not filtered:
+        return intent
+    filtered = filtered[:3]
+    if sum(1 for answer in filtered if answer.recommended) != 1:
+        filtered = [
+            answer.model_copy(update={"recommended": index == 0})
+            for index, answer in enumerate(filtered)
+        ]
+    updated = ClarificationIntent(
+        required=True,
+        question=clarification.question,
+        suggested_answers=filtered,
+    )
+    return intent.model_copy(update={"clarification": updated})
+
+
+def _mentioned_formats(answer: SuggestedAnswer) -> set[SupportedFormat]:
+    text = f"{answer.label} {answer.value}".casefold()
+    return {
+        format_type
+        for token, format_type in _FORMAT_SYNONYMS.items()
+        if re.search(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", text)
+    }
+
+
+def _deterministic_conversion_answers(
+    allowed: set[SupportedFormat],
+) -> list[SuggestedAnswer]:
+    ordered = [
+        format_type
+        for format_type in SupportedFormat
+        if format_type in allowed
+    ]
+    return [
+        SuggestedAnswer(
+            label=f"转换为 {format_type.value.upper()}",
+            value=format_type.value,
+            rationale=_conversion_rationale(format_type),
+            recommended=index == 0,
+        )
+        for index, format_type in enumerate(ordered[:3])
+    ]
+
+
+def _conversion_rationale(format_type: SupportedFormat) -> str:
+    if format_type is SupportedFormat.JPEG:
+        return "兼容性较广，适合通用查看和分享"
+    if format_type is SupportedFormat.WEBP:
+        return "适合网页使用，通常文件更小"
+    if format_type is SupportedFormat.PNG:
+        return "保留透明通道，适合界面和素材"
+    return f"输出为系统支持的 {format_type.value.upper()} 格式"
 
 
 def _role_for(

@@ -46,6 +46,7 @@ _CELL_REFERENCE = re.compile(
     r"^'?(?P<sheet>[^'!]+)'?!\$?(?P<start_col>[A-Z]+)\$?(?P<start_row>\d+)"
     r"(?::\$?(?P<end_col>[A-Z]+)\$?(?P<end_row>\d+))?$",
 )
+_AGGREGATION_SUFFIXES = frozenset({"sum", "count", "mean", "min", "max"})
 
 
 class ExcelTransformError(DocumentToolError):
@@ -138,6 +139,28 @@ def _worksheet(workbook: openpyxl.Workbook, name: str) -> Worksheet:
         ) from exc
 
 
+def _row_transform_target(
+    workbook: openpyxl.Workbook,
+    operation: ExcelOperation,
+) -> Worksheet:
+    source = _worksheet(workbook, operation.sheet)
+    if operation.output_sheet is None:
+        return source
+    if operation.output_sheet == operation.sheet:
+        raise ExcelTransformError(
+            "INVALID_OPERATION",
+            f"{operation.operation} output_sheet must differ from sheet",
+        )
+    if operation.output_sheet in workbook.sheetnames:
+        raise ExcelTransformError(
+            "SHEET_EXISTS",
+            f"Output worksheet already exists: {operation.output_sheet}",
+        )
+    target = workbook.copy_worksheet(source)
+    target.title = operation.output_sheet
+    return target
+
+
 def _header_map(worksheet: Worksheet) -> dict[str, int]:
     headers: dict[str, int] = {}
     for cell in worksheet[1]:
@@ -161,6 +184,27 @@ def _required_column(headers: dict[str, int], name: str) -> int:
             "COLUMN_NOT_FOUND",
             f"Worksheet column does not exist: {name}",
         ) from exc
+
+
+def _chart_column(headers: dict[str, int], name: str) -> int:
+    try:
+        return headers[name]
+    except KeyError:
+        base, separator, suffix = name.rpartition("_")
+        if separator and suffix in _AGGREGATION_SUFFIXES and base in headers:
+            return headers[base]
+        candidates = [
+            header
+            for header in headers
+            if header.rpartition("_")[0] == name
+            and header.rpartition("_")[2] in _AGGREGATION_SUFFIXES
+        ]
+        if len(candidates) == 1:
+            return headers[candidates[0]]
+        raise ExcelTransformError(
+            "COLUMN_NOT_FOUND",
+            f"Worksheet column does not exist: {name}",
+        ) from None
 
 
 def _reject_formula_rows(operation: ExcelOperation, worksheet: Worksheet) -> None:
@@ -218,21 +262,25 @@ def _drop_duplicates(worksheet: Worksheet, columns: list[str]) -> None:
 
 def _fill_missing(
     worksheet: Worksheet,
+    columns: list[str],
     column: str | None,
     value: Any,
 ) -> None:
-    if column is None:
+    names = [column] if column is not None else columns
+    if not names:
         raise ExcelTransformError(
             "INVALID_OPERATION",
-            "fill_missing requires column",
+            "fill_missing requires column or columns",
         )
-    index = _required_column(_header_map(worksheet), column)
-    for row_index in range(2, worksheet.max_row + 1):
-        cell = worksheet.cell(row_index, index)
-        if cell.value is None or (
-            isinstance(cell.value, str) and cell.value.strip() == ""
-        ):
-            cell.value = value
+    headers = _header_map(worksheet)
+    for name in dict.fromkeys(names):
+        index = _required_column(headers, name)
+        for row_index in range(2, worksheet.max_row + 1):
+            cell = worksheet.cell(row_index, index)
+            if cell.value is None or (
+                isinstance(cell.value, str) and cell.value.strip() == ""
+            ):
+                cell.value = value
 
 
 def _matches(actual: Any, operator: ExcelFilterOperator, expected: Any) -> bool:
@@ -367,7 +415,12 @@ def _group_summary(operation: ExcelOperation, worksheet: Worksheet) -> None:
         [
             *operation.group_by,
             *[
-                f"{column}_{aggregation}"
+                (
+                    column
+                    if len(aggregations) == 1
+                    and column not in operation.group_by
+                    else f"{column}_{aggregation}"
+                )
                 for column, aggregations in operation.aggregations.items()
                 for aggregation in aggregations
             ],
@@ -428,7 +481,7 @@ def _add_chart(
     headers = _header_map(worksheet)
     category_index = _required_column(headers, operation.category_column)
     value_indices = [
-        _required_column(headers, name) for name in operation.value_columns
+        _chart_column(headers, name) for name in operation.value_columns
     ]
     if worksheet.max_row < 2:
         raise ExcelTransformError(
@@ -597,7 +650,12 @@ def _verify_expected_cells(
                 if isinstance(formula_value, str) and formula_value.startswith("=")
                 else formula_value
             )
-            if actual != expected:
+            header_match = (
+                re.fullmatch(r"[A-Z]+1", coordinate.replace("$", "").upper())
+                is not None
+                and _aggregation_header_equivalent(actual, expected)
+            )
+            if actual != expected and not header_match:
                 raise ExcelTransformError(
                     "EXPECTED_CELL_MISMATCH",
                     f"Expected {reference}={expected}, observed {actual}",
@@ -605,6 +663,34 @@ def _verify_expected_cells(
     finally:
         formula_book.close()
         value_book.close()
+
+
+def _qualify_expected_cells(
+    plan: ExcelTransformPlan,
+) -> dict[str, Any]:
+    final_operation = plan.operations[-1]
+    default_sheet = final_operation.output_sheet or final_operation.sheet
+    return {
+        reference if "!" in reference else f"{default_sheet}!{reference}": expected
+        for reference, expected in plan.expected_cells.items()
+    }
+
+
+def _aggregation_header_equivalent(actual: object, expected: object) -> bool:
+    if not isinstance(actual, str) or not isinstance(expected, str):
+        return False
+    actual_base, actual_separator, actual_suffix = actual.rpartition("_")
+    expected_base, expected_separator, expected_suffix = expected.rpartition("_")
+    actual_plain = not actual_separator or actual_suffix not in _AGGREGATION_SUFFIXES
+    expected_plain = not expected_separator or expected_suffix not in _AGGREGATION_SUFFIXES
+    if actual_plain and expected_plain:
+        return actual == expected
+    actual_name = actual if actual_plain else actual_base
+    expected_name = expected if expected_plain else expected_base
+    return (
+        actual_name == expected_name
+        and (actual_plain or expected_plain)
+    )
 
 
 def _formula_caches_complete(path: Path) -> bool:
@@ -650,16 +736,24 @@ def transform_excel_document(
             if operation.operation == "clean_whitespace":
                 _clean_whitespace(worksheet)
             elif operation.operation == "drop_duplicates":
-                _reject_formula_rows(operation, worksheet)
-                _drop_duplicates(worksheet, operation.columns)
+                target = _row_transform_target(workbook, operation)
+                _reject_formula_rows(operation, target)
+                _drop_duplicates(target, operation.columns)
             elif operation.operation == "fill_missing":
-                _fill_missing(worksheet, operation.column, operation.value)
+                _fill_missing(
+                    worksheet,
+                    operation.columns,
+                    operation.column,
+                    operation.value,
+                )
             elif operation.operation == "filter_rows":
-                _reject_formula_rows(operation, worksheet)
-                _filter_rows(operation, worksheet)
+                target = _row_transform_target(workbook, operation)
+                _reject_formula_rows(operation, target)
+                _filter_rows(operation, target)
             elif operation.operation == "sort_rows":
-                _reject_formula_rows(operation, worksheet)
-                _sort_rows(operation, worksheet)
+                target = _row_transform_target(workbook, operation)
+                _reject_formula_rows(operation, target)
+                _sort_rows(operation, target)
             elif operation.operation == "group_summary":
                 _group_summary(operation, worksheet)
             elif operation.operation == "add_bar_chart":
@@ -672,6 +766,16 @@ def transform_excel_document(
                 operation_warnings.extend(_convert_column_type(operation, worksheet))
             elif operation.operation == "fill_formula":
                 _fill_formula(operation, worksheet)
+
+        final_operation = plan.operations[-1]
+        final_sheet = _worksheet(
+            workbook,
+            final_operation.output_sheet or final_operation.sheet,
+        )
+        final_index = workbook.sheetnames.index(final_sheet.title)
+        if final_index != 0:
+            workbook.move_sheet(final_sheet, offset=-final_index)
+        workbook.active = 0
 
         output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
@@ -695,7 +799,7 @@ def transform_excel_document(
             os.replace(edited_path, output)
             edited_path = None
 
-        _verify_expected_cells(output, plan.expected_cells)
+        _verify_expected_cells(output, _qualify_expected_cells(plan))
         warnings = sorted(
             {
                 *_verify_chart_references(output),

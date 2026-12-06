@@ -3,6 +3,7 @@ import { Icon } from './Icon';
 import { useApp } from '../store/useAppStore';
 import { useDismiss } from '../lib/ui';
 import { taskStatusTone } from '../lib/format';
+import { isDeliverableArtifact } from '../lib/artifacts';
 
 const DOT: Record<string, string> = {
   success: 'dot dot-success', warning: 'dot dot-warning', error: 'dot dot-danger',
@@ -46,7 +47,7 @@ export function TopBar() {
         >
           <Icon name="history" size={17} />
         </button>
-        {active && active.artifacts.length > 0 && (
+        {active && active.artifacts.some(isDeliverableArtifact) && (
           <button
             className={`icon-btn ${state.rightOpen ? 'on' : ''}`}
             onClick={() => actions.setUi({ rightOpen: !state.rightOpen })}

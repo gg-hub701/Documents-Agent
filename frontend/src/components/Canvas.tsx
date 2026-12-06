@@ -4,6 +4,7 @@ import { useApp } from '../store/useAppStore';
 import { formatBytes } from '../lib/format';
 import { badgeOf, kindOf, shortHash, useDismiss } from '../lib/ui';
 import { downloadArtifactFile } from '../lib/export';
+import { isDeliverableArtifact } from '../lib/artifacts';
 import {
   getPreview,
   getPreviewPage,
@@ -124,7 +125,7 @@ export function Canvas() {
   const [page, setPage] = useState(1);
   const switchRef = useDismiss(switchOpen, () => setSwitchOpen(false));
 
-  const artifacts = active?.artifacts ?? [];
+  const artifacts = (active?.artifacts ?? []).filter(isDeliverableArtifact);
   const jobs = active?.jobs ?? [];
   const uploads = active?.uploads ?? [];
   const current = useMemo(
