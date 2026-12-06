@@ -186,6 +186,6 @@ describe('artifact naming', () => {
       ],
     };
     const labels = toSession(duplicated).artifacts.map((item) => item.label);
-    expect(labels[2]).toBe('上下文工程（编辑副本）（2）.pdf');
+    expect(labels[2]).toBe('上下文工程（编辑副本）(2).pdf');
   });
 });

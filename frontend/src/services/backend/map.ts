@@ -107,7 +107,7 @@ function uniqueName(base: string, extension: string, taken: Set<string>): string
   let candidate = `${base}.${extension}`;
   let index = 2;
   while (taken.has(candidate)) {
-    candidate = `${base}（${index}）.${extension}`;
+    candidate = `${base}(${index}).${extension}`;
     index += 1;
   }
   taken.add(candidate);
