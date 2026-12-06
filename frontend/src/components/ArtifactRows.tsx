@@ -3,11 +3,13 @@ import { useApp } from '../store/useAppStore';
 import { formatBytes } from '../lib/format';
 import { badgeOf, kindOf } from '../lib/ui';
 import { downloadArtifactFile } from '../lib/export';
+import { isDeliverableArtifact } from '../lib/artifacts';
 import type { Artifact } from '../types';
 
 export function ArtifactRows({ artifacts }: { artifacts: Artifact[] }) {
   const { state, actions } = useApp();
-  if (!artifacts.length) return null;
+  const deliverables = artifacts.filter(isDeliverableArtifact);
+  if (!deliverables.length) return null;
 
   const open = (a: Artifact) => actions.setUi({
     rightOpen: true, selectedArtifactId: a.artifact_id, viewSource: 'result', previewPage: 1,
@@ -20,7 +22,7 @@ export function ArtifactRows({ artifacts }: { artifacts: Artifact[] }) {
 
   return (
     <div className="delivery">
-      {artifacts.map((a) => {
+      {deliverables.map((a) => {
         const selected = state.rightOpen && state.selectedArtifactId === a.artifact_id;
         return (
           <div
@@ -34,7 +36,7 @@ export function ArtifactRows({ artifacts }: { artifacts: Artifact[] }) {
               {a.warning && <span className="file-flag" title={a.warning}>!</span>}
               <span className="file-meta">
                 {String(a.format).toUpperCase()} · {formatBytes(a.size_bytes)}
-                {a.kind !== 'result' && (a.kind === 'preview' ? ' · 预览件' : ' · 中间件')}
+                {a.kind !== 'result' && a.kind !== 'export' && ' · 中间件'}
               </span>
             </button>
             <span className="file-actions">

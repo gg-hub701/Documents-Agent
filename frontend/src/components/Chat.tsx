@@ -8,6 +8,7 @@ import { TurnNotice } from './TurnNotice';
 import { Composer } from './Composer';
 import { renderMarkdown } from '../lib/markdown';
 import { formatTime } from '../lib/format';
+import { isDeliverableArtifact } from '../lib/artifacts';
 import type { Message } from '../types';
 
 const PROMPTS = [
@@ -73,7 +74,8 @@ function Turn({ message, last }: { message: Message; last: boolean }) {
   const { state, active, actions } = useApp();
   const isUser = message.role === 'user';
   const running = message.streaming || (state.streaming && last && !isUser);
-  const hasArtifacts = (message.artifacts?.length ?? 0) > 0;
+  const deliverables = (message.artifacts ?? []).filter(isDeliverableArtifact);
+  const hasArtifacts = deliverables.length > 0;
 
   if (isUser) {
     return (
@@ -111,7 +113,7 @@ function Turn({ message, last }: { message: Message; last: boolean }) {
 
       {message.clarification && <Clarification data={message.clarification} />}
 
-      {hasArtifacts && <ArtifactRows artifacts={message.artifacts!} />}
+      {hasArtifacts && <ArtifactRows artifacts={deliverables} />}
 
       {!running && !message.content && !message.clarification && (
         <TurnNotice message={message} running={running} isLast={last} />

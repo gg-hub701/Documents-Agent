@@ -37,6 +37,9 @@ export function formatDuration(ms: number): string {
 export const TASK_STATUS_LABEL: Record<TaskStatus, string> = {
   queued: '排队中',
   running: '执行中',
+  waiting_dependency: '等待前置',
+  validating: '验证中',
+  repairing: '修复中',
   awaiting_clarification: '待澄清',
   succeeded: '已完成',
   partial_success: '部分成功',
@@ -44,13 +47,20 @@ export const TASK_STATUS_LABEL: Record<TaskStatus, string> = {
   failed: '失败',
   interrupted: '已中断',
   cancelled: '已取消',
+  deleting: '删除中',
 };
 
 export function taskStatusTone(s: TaskStatus): Severity {
   if (s === 'succeeded') return 'success';
   if (s === 'warning' || s === 'partial_success' || s === 'awaiting_clarification') return 'warning';
   if (s === 'failed' || s === 'interrupted' || s === 'cancelled') return 'error';
-  if (s === 'running' || s === 'queued') return 'info';
+  if (
+    s === 'running'
+    || s === 'queued'
+    || s === 'waiting_dependency'
+    || s === 'validating'
+    || s === 'repairing'
+  ) return 'info';
   return 'info';
 }
 
@@ -58,6 +68,11 @@ export const JOB_STATUS_LABEL: Record<JobStatus, string> = {
   planned: '已规划',
   waiting_dependency: '等待前驱',
   running: '执行中',
+  analyzing: '分析中',
+  profiling_template: '分析模板',
+  converting: '转换中',
+  generating: '生成中',
+  modifying: '修改中',
   validating: '验证中',
   repairing: '修复中',
   succeeded: '已发布',
@@ -71,7 +86,16 @@ export function jobStatusTone(s: JobStatus): 'success' | 'warning' | 'danger' | 
   if (s === 'succeeded') return 'success';
   if (s === 'warning' || s === 'repairing') return 'warning';
   if (s === 'failed' || s === 'blocked' || s === 'interrupted') return 'danger';
-  if (s === 'running' || s === 'validating' || s === 'planned') return 'running';
+  if (
+    s === 'running'
+    || s === 'analyzing'
+    || s === 'profiling_template'
+    || s === 'converting'
+    || s === 'generating'
+    || s === 'modifying'
+    || s === 'validating'
+    || s === 'planned'
+  ) return 'running';
   return 'neutral';
 }
 

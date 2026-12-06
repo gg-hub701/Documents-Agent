@@ -6,18 +6,27 @@
 export type TaskStatus =
   | 'queued'
   | 'running'
+  | 'waiting_dependency'
+  | 'validating'
+  | 'repairing'
   | 'awaiting_clarification'
   | 'succeeded'
   | 'partial_success'
   | 'warning'
   | 'failed'
   | 'interrupted'
-  | 'cancelled';
+  | 'cancelled'
+  | 'deleting';
 
 export type JobStatus =
   | 'planned'
   | 'waiting_dependency'
   | 'running'
+  | 'analyzing'
+  | 'profiling_template'
+  | 'converting'
+  | 'generating'
+  | 'modifying'
   | 'validating'
   | 'repairing'
   | 'succeeded'
@@ -52,6 +61,8 @@ export type Severity = 'info' | 'success' | 'warning' | 'error';
 
 export interface UploadRecord {
   upload_id: string;
+  /** 后端任务内文件 ID；仅已归属任务的附件具备。 */
+  file_id?: string;
   original_name: string;
   format: FileFormat | string;
   size_bytes: number;
@@ -132,7 +143,14 @@ export interface Artifact {
   label: string;
   format: FileFormat | string;
   size_bytes: number;
-  kind: 'result' | 'intermediate' | 'preview';
+  kind:
+    | 'working'
+    | 'intermediate'
+    | 'result'
+    | 'preview'
+    | 'page_image'
+    | 'export';
+  state: 'staged' | 'published' | 'failed' | 'deleted';
   sha256: string;
   warning?: string;
   /** 结果血缘：来源产物与转换对 */
