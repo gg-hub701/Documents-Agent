@@ -316,7 +316,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const selectSession = useCallback(
     (id: string) => {
       writeTaskPath(id);
-      setUi({ activeId: id, rightOpen: false, previewPage: 1 });
+      setUi({
+        activeId: id,
+        rightOpen: false,
+        selectedArtifactId: null,
+        previewUploadId: null,
+        previewPage: 1,
+      });
       const session = stateRef.current.sessions.find((item) => item.id === id);
       if (!session || session.messages.length === 0) {
         void loadTask(id).then((detail) => {
@@ -335,7 +341,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const onPopState = () => {
       const id = readTaskIdFromPath(window.location.pathname);
       if (id) selectSessionRef.current(id);
-      else setUi({ activeId: null, rightOpen: false, selectedArtifactId: null });
+      else {
+        setUi({
+          activeId: null,
+          rightOpen: false,
+          selectedArtifactId: null,
+          previewUploadId: null,
+        });
+      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);

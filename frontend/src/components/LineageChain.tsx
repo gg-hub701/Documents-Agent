@@ -1,5 +1,6 @@
 import { Icon } from './Icon';
 import { badgeOf, kindOf } from '../lib/ui';
+import { buildJobLineage } from '../lib/lineage';
 import type { Artifact, Job, UploadRecord } from '../types';
 
 interface Props {
@@ -17,22 +18,11 @@ interface Step {
   format?: string;
 }
 
-function refIdOf(ref: { id?: string; ref_id?: string }): string {
-  return String(ref.ref_id ?? ref.id ?? '');
-}
-
 export function LineageChain({ artifact, job, jobs, uploads }: Props) {
   const steps: Step[] = [];
+  const lineage = buildJobLineage(job, jobs, uploads);
 
-  const refs = (job?.input_refs ?? []).filter(
-    (ref) => ref.kind === 'upload' || ref.kind === 'uploaded_file',
-  );
-  const refIds = new Set(refs.map(refIdOf));
-
-  for (const upload of uploads) {
-    if (refIds.size > 0 && !refIds.has(upload.file_id ?? '') && !refIds.has(upload.upload_id)) {
-      continue;
-    }
+  for (const upload of lineage.uploads) {
     steps.push({
       key: `upload-${upload.upload_id}`,
       kind: 'upload',
@@ -42,25 +32,13 @@ export function LineageChain({ artifact, job, jobs, uploads }: Props) {
     });
   }
 
-  for (const dependencyId of job?.depends_on ?? []) {
-    const dependency = jobs.find((item) => item.job_id === dependencyId);
-    if (!dependency) continue;
+  for (const lineageJob of lineage.jobs) {
     steps.push({
-      key: `dependency-${dependency.job_id}`,
+      key: `job-${lineageJob.job_id}`,
       kind: 'job',
-      title: dependency.goal,
-      meta: '前置步骤',
-      format: dependency.target_format ? String(dependency.target_format) : undefined,
-    });
-  }
-
-  if (job) {
-    steps.push({
-      key: `job-${job.job_id}`,
-      kind: 'job',
-      title: job.goal,
-      meta: `本步执行 · ${job.status}`,
-      format: job.target_format ? String(job.target_format) : undefined,
+      title: lineageJob.goal,
+      meta: lineageJob.job_id === job?.job_id ? `本步执行 · ${lineageJob.status}` : '前置步骤',
+      format: lineageJob.target_format ? String(lineageJob.target_format) : undefined,
     });
   }
 

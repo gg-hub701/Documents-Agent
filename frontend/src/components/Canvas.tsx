@@ -5,6 +5,7 @@ import { formatBytes } from '../lib/format';
 import { badgeOf, kindOf, shortHash, useDismiss } from '../lib/ui';
 import { downloadArtifactFile } from '../lib/export';
 import { isDeliverableArtifact } from '../lib/artifacts';
+import { friendlyWarning } from '../lib/warnings';
 import {
   getPreview,
   getPreviewPage,
@@ -17,13 +18,6 @@ import { ConversionSummary } from './ConversionSummary';
 import { LineageChain } from './LineageChain';
 import type { PreviewManifestDto, PreviewTablePageDto } from '../api/client';
 import type { Artifact, Job } from '../types';
-
-const MACHINE_CODE = /^[A-Z][A-Z0-9_]*(?:\.[A-Z0-9_]+)*$/;
-
-/** 机器码（如 DOCX_UNSUPPORTED_OBJECT）不直接展示给用户。 */
-function friendlyWarning(value: string): string {
-  return MACHINE_CODE.test(value.trim()) ? "文档里有部分内容暂不支持处理" : value;
-}
 
 function validationsOf(art: Artifact, jobs: Job[]) {
   return jobs.find((j) => j.job_id === art.job_id)?.validations ?? [];
@@ -76,7 +70,7 @@ function TableSheet({
   page: number;
   onPage: (page: number) => void;
 }) {
-  const totalPages = Math.max(Math.ceil(table.total_rows / Math.max(table.rows.length, 1)), 1);
+  const totalPages = Math.max(Math.ceil(table.total_rows / table.page_size), 1);
   return (
     <div className="sheet sheet-table">
       <table>
@@ -110,7 +104,12 @@ function TableSheet({
             <span className="faint">
               {page} / {totalPages}
             </span>
-            <button className="icon-btn" onClick={() => onPage(page + 1)} disabled={page >= totalPages} aria-label="下一页">
+            <button
+              className="icon-btn"
+              onClick={() => onPage(page + 1)}
+              disabled={page >= totalPages || !table.next_cursor}
+              aria-label="下一页"
+            >
               <Icon name="chevron-right" size={13} />
             </button>
           </span>
@@ -363,6 +362,7 @@ export function Canvas() {
               <ConversionSummary
                 artifact={current}
                 job={currentJob}
+                jobs={jobs}
                 uploads={uploads}
                 manifest={manifest}
               />
@@ -524,7 +524,7 @@ export function Canvas() {
               <div className="sheet sheet-page">
                 <img
                   src={manifest.image.large_url ?? manifest.image.thumbnail_url}
-                  alt={current.label}
+                  alt={upload?.original_name ?? current?.label ?? '文件预览'}
                 />
               </div>
             )}

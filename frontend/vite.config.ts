@@ -13,7 +13,7 @@ export default defineConfig(({ mode }) => {
   const headers = { host: apiUrl.host };
 
   return {
-    base: './',
+    base: '/',
     plugins: [react()],
     server: {
       proxy: {

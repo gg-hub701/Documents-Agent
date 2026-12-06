@@ -1,5 +1,6 @@
 import { Icon } from './Icon';
 import { formatBytes } from '../lib/format';
+import { buildJobLineage } from '../lib/lineage';
 import { badgeOf, kindOf } from '../lib/ui';
 import type { PreviewManifestDto } from '../api/client';
 import type { Artifact, Job, UploadRecord } from '../types';
@@ -9,6 +10,7 @@ import { friendlyWarning } from '../lib/warnings';
 interface Props {
   artifact: Artifact;
   job?: Job;
+  jobs: Job[];
   uploads: UploadRecord[];
   manifest: PreviewManifestDto | null;
 }
@@ -18,21 +20,11 @@ interface SourceFile {
   format: string;
 }
 
-function refIdOf(ref: { id?: string; ref_id?: string }): string {
-  return String(ref.ref_id ?? ref.id ?? '');
-}
-
-function sourceFiles(job: Job | undefined, uploads: UploadRecord[]): SourceFile[] {
-  if (!job) return [];
+function sourceFiles(uploads: UploadRecord[]): SourceFile[] {
   const files: SourceFile[] = [];
-  for (const ref of job.input_refs ?? []) {
-    if (ref.kind !== 'upload' && ref.kind !== 'uploaded_file') continue;
-    const refId = refIdOf(ref);
-    const upload = uploads.find(
-      (item) => item.file_id === refId || item.upload_id === refId,
-    );
-    const format = String(upload?.format ?? '').toUpperCase();
-    const name = upload?.original_name ?? (format ? `${format} 源文件` : '来源文件');
+  for (const upload of uploads) {
+    const format = String(upload.format ?? '').toUpperCase();
+    const name = upload.original_name ?? (format ? `${format} 源文件` : '来源文件');
     if (!files.some((item) => item.name === name)) {
       files.push({ name, format: format || 'FILE' });
     }
@@ -50,21 +42,14 @@ function scaleOf(manifest: PreviewManifestDto | null): string | null {
   return null;
 }
 
-/** 只展示人能读懂的提示，像 DOCX_UNSUPPORTED_OBJECT 这样的机器码不抛给用户。 */
-function isMachineCode(value: string): boolean {
-  return /^[A-Z][A-Z0-9_]*(?:\.[A-Z0-9_]+)*$/.test(value.trim());
-}
-
-export function ConversionSummary({ artifact, job, uploads, manifest }: Props) {
-  const sources = sourceFiles(job, uploads);
+export function ConversionSummary({ artifact, job, jobs, uploads, manifest }: Props) {
+  const sources = sourceFiles(buildJobLineage(job, jobs, uploads).uploads);
   const target = String(artifact.format).toUpperCase();
   const scale = scaleOf(manifest);
   const warnings = [
     ...(artifact.warning ? [artifact.warning] : []),
     ...((job?.warnings ?? []).filter((item) => item !== artifact.warning)),
-  ]
-    .filter((item) => !isMachineCode(item))
-    .slice(0, 3);
+  ].slice(0, 3);
 
   return (
     <section className="convert" aria-label="转换摘要">

@@ -77,6 +77,9 @@ function Turn({ message, last }: { message: Message; last: boolean }) {
   const running = message.streaming || (state.streaming && last && !isUser);
   const deliverables = (message.artifacts ?? []).filter(isDeliverableArtifact);
   const hasArtifacts = deliverables.length > 0;
+  const hasFailedJob = (message.jobs ?? []).some((job) =>
+    job.status === 'failed' || job.status === 'blocked' || job.status === 'interrupted',
+  );
 
   if (isUser) {
     const attachments = message.attachments ?? [];
@@ -141,7 +144,7 @@ function Turn({ message, last }: { message: Message; last: boolean }) {
         <TurnNotice message={message} />
       )}
 
-      {!running && (message.content || hasArtifacts) && (
+      {!running && (message.content || hasArtifacts || hasFailedJob) && (
         <div className="turn-actions">
           {message.content && (
             <button className="link-btn" onClick={copy}><Icon name="copy" size={12} />复制</button>

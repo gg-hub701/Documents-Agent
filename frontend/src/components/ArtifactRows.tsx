@@ -4,14 +4,8 @@ import { formatBytes } from '../lib/format';
 import { badgeOf, kindOf } from '../lib/ui';
 import { downloadArtifactFile } from '../lib/export';
 import { isDeliverableArtifact } from '../lib/artifacts';
+import { friendlyWarning } from '../lib/warnings';
 import type { Artifact } from '../types';
-
-const MACHINE_CODE = /^[A-Z][A-Z0-9_]*(?:\.[A-Z0-9_]+)*$/;
-
-/** 机器码（如 DOCX_UNSUPPORTED_OBJECT）不直接展示给用户。 */
-function friendlyWarning(value: string): string {
-  return MACHINE_CODE.test(value.trim()) ? "文档里有部分内容暂不支持处理" : value;
-}
 
 export function ArtifactRows({ artifacts }: { artifacts: Artifact[] }) {
   const { state, actions } = useApp();
@@ -19,7 +13,11 @@ export function ArtifactRows({ artifacts }: { artifacts: Artifact[] }) {
   if (!deliverables.length) return null;
 
   const open = (a: Artifact) => actions.setUi({
-    rightOpen: true, selectedArtifactId: a.artifact_id, viewSource: 'result', previewPage: 1,
+    rightOpen: true,
+    selectedArtifactId: a.artifact_id,
+    previewUploadId: null,
+    viewSource: 'result',
+    previewPage: 1,
   });
 
   const download = (a: Artifact) => {
