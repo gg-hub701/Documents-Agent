@@ -49,6 +49,7 @@ export interface AppState {
   previewPage: number;
   viewSource: 'original' | 'result';
   selectedArtifactId: string | null;
+  previewUploadId: string | null;
   search: string;
   draft: string;
 }
@@ -122,6 +123,7 @@ const initialState: AppState = {
   previewPage: 1,
   viewSource: 'result',
   selectedArtifactId: null,
+  previewUploadId: null,
   search: '',
   draft: '',
 };
@@ -351,6 +353,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       activeId: session.id,
       rightOpen: false,
       selectedArtifactId: null,
+      previewUploadId: null,
       draft: '',
     }));
     return session.id;
@@ -384,6 +387,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     },
     [closeStream, toast],
   );
+
+  const draftSeq = useRef(0);
+
+  const createDraftSession = useCallback((): Session => {
+    const now = nowISO();
+    draftSeq.current += 1;
+    const session: Session = {
+      id: `local-${Date.now()}-${draftSeq.current}`,
+      title: '新任务',
+      status: 'queued',
+      created_at: now,
+      updated_at: now,
+      messages: [],
+      uploads: [],
+      artifacts: [],
+      jobs: [],
+    };
+    writeHashTaskId(null);
+    setState((prev) => ({
+      ...prev,
+      sessions: [session, ...prev.sessions],
+      activeId: session.id,
+    }));
+    return session;
+  }, []);
 
   const submit = useCallback(
     async (session: Session, text: string) => {
@@ -435,6 +463,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         } else {
           upsertSession({ ...created, messages: created.messages.length > 0 ? created.messages : [] });
         }
+        writeHashTaskId(detail.task_id);
         watchTask(detail.task_id);
       } catch (error) {
         toast(errorText(error), 'error');
@@ -449,18 +478,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const trimmed = text.trim();
       if (!trimmed) return;
       const current = stateRef.current;
-      const session = current.sessions.find((item) => item.id === current.activeId);
-      if (!session) {
-        toast('请先新建任务', 'info');
-        return;
-      }
+      const session =
+        current.sessions.find((item) => item.id === current.activeId) ??
+        createDraftSession();
       if (current.streaming) {
         toast('当前轮次还在执行，完成后再发送', 'info');
         return;
       }
       await submit(session, trimmed);
     },
-    [submit, toast],
+    [createDraftSession, submit, toast],
   );
 
   const regenerate = useCallback(async () => {
@@ -527,11 +554,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const uploadFiles = useCallback(
     async (files: File[]) => {
       const current = stateRef.current;
-      const sessionId = current.activeId;
-      if (!sessionId) {
-        toast('请先新建任务，再上传文件', 'info');
-        return;
-      }
+      const sessionId = current.activeId ?? createDraftSession().id;
 
       for (const file of files) {
         const placeholder: UploadRecord = {
@@ -581,7 +604,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [patchSession, toast],
+    [createDraftSession, patchSession, toast],
   );
 
   const removeUpload = useCallback(

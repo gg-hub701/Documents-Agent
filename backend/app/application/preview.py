@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import math
 import os
 import threading
@@ -628,8 +629,10 @@ class PreviewService:
         resolved: _ResolvedArtifact,
     ) -> tuple[openpyxl.Workbook, openpyxl.Workbook]:
         try:
-            workbook = openpyxl.load_workbook(resolved.path, data_only=False)
-            values = openpyxl.load_workbook(resolved.path, data_only=True)
+            # 存盘的上传件没有扩展名，openpyxl 会按文件名猜格式；这里改用字节流，格式由内容决定。
+            content = resolved.path.read_bytes()
+            workbook = openpyxl.load_workbook(io.BytesIO(content), data_only=False)
+            values = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
         except Exception as exc:
             raise PreviewContentError(
                 ErrorCode.MALFORMED_FILE,

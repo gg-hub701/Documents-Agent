@@ -52,6 +52,8 @@ export type Severity = 'info' | 'success' | 'warning' | 'error';
 
 export interface UploadRecord {
   upload_id: string;
+  /** 上游任务详情返回的文件标识，血缘里用它与 job.input_refs.id 对齐 */
+  file_id?: string;
   original_name: string;
   format: FileFormat | string;
   size_bytes: number;
@@ -104,6 +106,10 @@ export interface Job {
   target_format?: FileFormat | string;
   dependency_state: 'ready' | 'waiting' | 'blocked';
   result_artifact_id?: string;
+  result_group_id?: string;
+  result_artifact_ids?: string[];
+  input_refs?: { kind: string; role: string; id: string }[];
+  warnings?: string[];
   tools: ToolInvocation[];
   validations: ValidationCheck[];
   repair_round?: number;
@@ -134,6 +140,9 @@ export interface Artifact {
   size_bytes: number;
   kind: 'result' | 'intermediate' | 'preview';
   sha256: string;
+  /** 发布状态与所属结果组（T68 血缘与下载入口使用） */
+  state?: string;
+  result_group_id?: string;
   warning?: string;
   /** 结果血缘：来源产物与转换对 */
   lineage?: { source_job_id: string; conversion?: string };

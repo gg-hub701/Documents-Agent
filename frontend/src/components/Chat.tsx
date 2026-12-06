@@ -7,7 +7,8 @@ import { Clarification } from './Clarification';
 import { TurnNotice } from './TurnNotice';
 import { Composer } from './Composer';
 import { renderMarkdown } from '../lib/markdown';
-import { formatTime } from '../lib/format';
+import { formatBytes, formatTime } from '../lib/format';
+import { badgeOf, kindOf } from '../lib/ui';
 import type { Message } from '../types';
 
 const PROMPTS = [
@@ -76,9 +77,30 @@ function Turn({ message, last }: { message: Message; last: boolean }) {
   const hasArtifacts = (message.artifacts?.length ?? 0) > 0;
 
   if (isUser) {
+    const attachments = message.attachments ?? [];
+    const openUpload = (fileId: string) =>
+      actions.setUi({ rightOpen: true, previewUploadId: fileId, selectedArtifactId: null });
     return (
       <article className="turn user">
-        <div className="user-bubble">{message.content}</div>
+        {message.content ? <div className="user-bubble">{message.content}</div> : null}
+        {attachments.length > 0 && (
+          <div className="user-files">
+            {attachments.map((file) => (
+              <button
+                key={file.upload_id}
+                className="user-file"
+                onClick={() => openUpload(file.file_id ?? file.upload_id)}
+                title="在右栏打开原件"
+              >
+                <span className={`file-kind ${kindOf(file.format)}`}>
+                  {badgeOf(file.format)}
+                </span>
+                <span className="ellipsis">{file.original_name}</span>
+                <span className="user-file__size">{formatBytes(file.size_bytes)}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="turn-time">{formatTime(message.created_at)}</div>
       </article>
     );
@@ -99,7 +121,7 @@ function Turn({ message, last }: { message: Message; last: boolean }) {
         <div className="run-text prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(message.content) }} />
       )}
 
-      {running && !message.content && !message.plan && (
+      {running && !message.content && !message.plan && !message.clarification && (
         <div className="skeleton" aria-label="正在思考">
           <span /><span /><span />
         </div>
@@ -113,8 +135,8 @@ function Turn({ message, last }: { message: Message; last: boolean }) {
 
       {hasArtifacts && <ArtifactRows artifacts={message.artifacts!} />}
 
-      {!running && !message.content && !message.clarification && (
-        <TurnNotice message={message} running={running} isLast={last} />
+      {!running && !message.clarification && (
+        <TurnNotice message={message} />
       )}
 
       {!running && (message.content || hasArtifacts) && (

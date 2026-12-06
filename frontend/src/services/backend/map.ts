@@ -47,6 +47,10 @@ export function toJob(job: JobDto): Job {
     target_format: job.target_format ?? undefined,
     dependency_state: (job.dependency_state as Job['dependency_state']) ?? 'ready',
     result_artifact_id: job.result_artifact_id ?? undefined,
+    result_group_id: job.result_group_id ?? undefined,
+    result_artifact_ids: job.result_artifact_ids ?? [],
+    input_refs: job.input_refs ?? [],
+    warnings,
     tools: [],
     validations: warnings.map((message, index) => ({
       id: `${job.job_id}-warn-${index}`,
@@ -60,6 +64,22 @@ export function toJob(job: JobDto): Job {
 }
 
 function labelFor(artifact: ArtifactDto, detail: TaskDetailDto): string {
+  const target = String(artifact.format).toLowerCase();
+  // 产物名优先跟着上传的原件走：<源文件名主干>.<目标格式>，避免一堆「PDF 产物」。
+  const job = detail.jobs?.find((item) => item.job_id === artifact.job_id);
+  const refs = job?.input_refs ?? [];
+  const uploads = detail.uploaded_files ?? [];
+  const source = refs
+    .map((ref) =>
+      uploads.find(
+        (item) => item.file_id === ref.id || item.upload_id === ref.id,
+      ),
+    )
+    .find(Boolean);
+  if (source?.original_name) {
+    const base = source.original_name.replace(/.[^.]+$/, '');
+    return `${base}.${target}`;
+  }
   const group = detail.result_groups?.find((item) =>
     item.artifact_ids.includes(artifact.artifact_id),
   );
@@ -76,12 +96,17 @@ export function toArtifact(artifact: ArtifactDto, detail: TaskDetailDto): Artifa
     size_bytes: artifact.size_bytes,
     kind: artifact.kind === 'intermediate' ? 'intermediate' : 'result',
     sha256: artifact.sha256,
+    state: artifact.state,
+    result_group_id: detail.result_groups?.find((item) =>
+      item.artifact_ids.includes(artifact.artifact_id),
+    )?.result_group_id,
   };
 }
 
 export function toUpload(record: UploadedFileDto): UploadRecord {
   return {
     upload_id: record.upload_id,
+    file_id: record.file_id,
     original_name: record.original_name,
     format: record.format,
     size_bytes: record.size_bytes,
@@ -113,13 +138,25 @@ function buildMessages(detail: TaskDetailDto, artifacts: Artifact[], jobs: Job[]
     const assistantMessages = turnMessages.filter((item) => item.role !== 'user');
 
     if (userMessages.length > 0) {
-      messages.push(...userMessages);
+      const withUploads =
+        index === 0 && detail.uploaded_files.length > 0
+          ? userMessages.map((item, position) =>
+              position === 0
+                ? { ...item, attachments: detail.uploaded_files.map(toUpload) }
+                : item,
+            )
+          : userMessages;
+      messages.push(...withUploads);
     } else if (turn.instruction) {
       messages.push({
         id: `turn-${turn.turn_id}`,
         role: 'user',
         content: turn.instruction,
         created_at: turn.created_at,
+        attachments:
+          index === 0 && detail.uploaded_files.length > 0
+            ? detail.uploaded_files.map(toUpload)
+            : undefined,
       });
     }
 
