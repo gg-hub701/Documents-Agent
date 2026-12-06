@@ -63,36 +63,111 @@ export function toJob(job: JobDto): Job {
   };
 }
 
-function labelFor(artifact: ArtifactDto, detail: TaskDetailDto): string {
-  const target = String(artifact.format).toLowerCase();
-  // 产物名优先跟着上传的原件走：<源文件名主干>.<目标格式>，避免一堆「PDF 产物」。
-  const job = detail.jobs?.find((item) => item.job_id === artifact.job_id);
-  const refs = job?.input_refs ?? [];
-  const uploads = detail.uploaded_files ?? [];
-  const source = refs
-    .map((ref) =>
-      uploads.find(
-        (item) => item.file_id === ref.id || item.upload_id === ref.id,
-      ),
-    )
-    .find(Boolean);
-  if (source?.original_name) {
-    const base = source.original_name.replace(/.[^.]+$/, '');
-    return `${base}.${target}`;
-  }
-  const group = detail.result_groups?.find((item) =>
-    item.artifact_ids.includes(artifact.artifact_id),
-  );
-  if (group?.label) return group.label;
-  return `${String(artifact.format).toUpperCase()} 产物`;
+const GENERIC_LABEL = /产物$/;
+
+function stripExtension(name: string): string {
+  return name.replace(/\.[^.]+$/, '');
 }
 
-export function toArtifact(artifact: ArtifactDto, detail: TaskDetailDto): Artifact {
+interface NamingContext {
+  detail: TaskDetailDto;
+  jobs: Map<string, JobDto>;
+  uploads: UploadedFileDto[];
+  artifacts: Map<string, ArtifactDto>;
+  labels: Map<string, string>;
+}
+
+function buildNamingContext(detail: TaskDetailDto): NamingContext {
+  return {
+    detail,
+    jobs: new Map((detail.jobs ?? []).map((job) => [job.job_id, job])),
+    uploads: detail.uploaded_files ?? [],
+    artifacts: new Map(
+      (detail.artifacts ?? []).map((item) => [item.artifact_id, item]),
+    ),
+    labels: new Map(),
+  };
+}
+
+/** 顺着 input_refs 往上找这份产物是从哪来的：上传原件优先，其次是上一轮的产物名字。 */
+function sourceStem(artifact: ArtifactDto, ctx: NamingContext): string | null {
+  const job = artifact.job_id ? ctx.jobs.get(artifact.job_id) : undefined;
+  for (const ref of job?.input_refs ?? []) {
+    const upload = ctx.uploads.find(
+      (item) => item.file_id === ref.id || item.upload_id === ref.id,
+    );
+    if (upload?.original_name) return stripExtension(upload.original_name);
+    const previous = ctx.labels.get(ref.id);
+    if (previous) return stripExtension(previous);
+  }
+  return null;
+}
+
+function uniqueName(base: string, extension: string, taken: Set<string>): string {
+  let candidate = `${base}.${extension}`;
+  let index = 2;
+  while (taken.has(candidate)) {
+    candidate = `${base}（${index}）.${extension}`;
+    index += 1;
+  }
+  taken.add(candidate);
+  return candidate;
+}
+
+function baseNameFor(artifact: ArtifactDto, ctx: NamingContext): string {
+  const stem = sourceStem(artifact, ctx);
+  const job = artifact.job_id ? ctx.jobs.get(artifact.job_id) : undefined;
+  const group = (ctx.detail.result_groups ?? []).find((item) =>
+    item.artifact_ids.includes(artifact.artifact_id),
+  );
+
+  if (artifact.kind === 'page_image') {
+    return stem ? `${stem} 预览页` : '页面预览';
+  }
+  if (artifact.kind === 'intermediate') {
+    return stem ? `${stem}（处理中）` : '中间文件';
+  }
+  if (job?.job_type === 'edit' && stem) return `${stem}（编辑副本）`;
+  if (group?.label && !GENERIC_LABEL.test(group.label)) {
+    return stripExtension(group.label);
+  }
+  if (stem) return stem;
+  if (job?.goal) return job.goal.slice(0, 24);
+  return `${String(artifact.format).toUpperCase()} 文件`;
+}
+
+/**
+ * 一次算完整份任务的产物名：
+ * 1. 每个产物优先沿用来源文件（多轮时顺着 input_refs 追上一轮产物名）；
+ * 2. 同名时自动加「（2）」，保证每个交付物都能被区分。
+ */
+export function buildArtifactLabels(detail: TaskDetailDto): Map<string, string> {
+  const ctx = buildNamingContext(detail);
+  const ordered = [...(detail.artifacts ?? [])].sort((a, b) =>
+    String(a.published_at ?? '').localeCompare(String(b.published_at ?? '')),
+  );
+  const taken = new Set<string>();
+  for (const artifact of ordered) {
+    const base = baseNameFor(artifact, ctx);
+    const target = String(artifact.format).toLowerCase();
+    ctx.labels.set(artifact.artifact_id, uniqueName(base, target, taken));
+  }
+  return ctx.labels;
+}
+
+export function toArtifact(
+  artifact: ArtifactDto,
+  detail: TaskDetailDto,
+  labels?: Map<string, string>,
+): Artifact {
   const state = artifact.state as Artifact['state'];
   return {
     artifact_id: artifact.artifact_id,
     job_id: artifact.job_id ?? '',
-    label: labelFor(artifact, detail),
+    label:
+      labels?.get(artifact.artifact_id) ??
+      buildArtifactLabels(detail).get(artifact.artifact_id) ??
+      artifact.format.toUpperCase(),
     format: artifact.format as FileFormat,
     size_bytes: artifact.size_bytes,
     kind: artifact.kind as Artifact['kind'],
@@ -224,7 +299,10 @@ function buildMessages(detail: TaskDetailDto, artifacts: Artifact[], jobs: Job[]
 }
 
 export function toSession(detail: TaskDetailDto): Session {
-  const artifacts = (detail.artifacts ?? []).map((item) => toArtifact(item, detail));
+  const labels = buildArtifactLabels(detail);
+  const artifacts = (detail.artifacts ?? []).map((item) =>
+    toArtifact(item, detail, labels),
+  );
   const jobs = (detail.jobs ?? []).map(toJob);
   return {
     id: detail.task_id,
