@@ -4,6 +4,7 @@ import { useApp } from '../store/useAppStore';
 import { formatBytes } from '../lib/format';
 import { badgeOf, kindOf, shortHash, useDismiss } from '../lib/ui';
 import { downloadArtifactFile } from '../lib/export';
+import { isDeliverableArtifact } from '../lib/artifacts';
 import { getPreview } from '../api/client';
 import type { PreviewManifestDto } from '../api/client';
 import type { Artifact, Job } from '../types';
@@ -89,7 +90,7 @@ export function Canvas() {
   const [loading, setLoading] = useState(false);
   const switchRef = useDismiss(switchOpen, () => setSwitchOpen(false));
 
-  const artifacts = active?.artifacts ?? [];
+  const artifacts = (active?.artifacts ?? []).filter(isDeliverableArtifact);
   const current = useMemo(
     () =>
       artifacts.find((a) => a.artifact_id === state.selectedArtifactId) ??

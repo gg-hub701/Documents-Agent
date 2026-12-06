@@ -7,18 +7,27 @@ const BASE = '/api/v1';
 export type TaskStatusDto =
   | 'queued'
   | 'running'
+  | 'waiting_dependency'
+  | 'validating'
+  | 'repairing'
   | 'awaiting_clarification'
   | 'succeeded'
   | 'partial_success'
   | 'warning'
   | 'failed'
   | 'interrupted'
-  | 'cancelled';
+  | 'cancelled'
+  | 'deleting';
 
 export type JobStatusDto =
   | 'planned'
   | 'waiting_dependency'
   | 'running'
+  | 'analyzing'
+  | 'profiling_template'
+  | 'converting'
+  | 'generating'
+  | 'modifying'
   | 'validating'
   | 'repairing'
   | 'succeeded'
@@ -57,9 +66,14 @@ export interface TurnSummaryDto {
 export interface MessageDto {
   message_id: string;
   turn_id: string;
-  role: 'user' | 'assistant' | 'system';
+  role: 'user' | 'assistant' | 'system_notice';
   content: string;
   created_at: string;
+}
+
+export interface BaseRef {
+  kind: 'artifact' | 'uploaded_file';
+  id: string;
 }
 
 export interface JobInputRefDto {
@@ -235,7 +249,7 @@ export async function apiRequest<T>(
 ): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set('X-Doc-Agent-Request', '1');
-  if (init.body && !headers.has('Content-Type')) {
+  if (typeof init.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
@@ -288,12 +302,12 @@ export function createTask(
 export function createTurn(
   taskId: string,
   instruction: string,
-  uploadIds: string[],
+  baseRefs: BaseRef[],
 ): Promise<TaskDetailDto> {
   return apiRequest(`/tasks/${encodeURIComponent(taskId)}/turns`, {
     method: 'POST',
     headers: { 'Idempotency-Key': newKey() },
-    body: JSON.stringify({ instruction, upload_ids: uploadIds }),
+    body: JSON.stringify({ instruction, base_refs: baseRefs }),
   });
 }
 

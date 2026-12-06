@@ -11,6 +11,7 @@ import type { Message, Session, TaskStatus, UploadRecord } from '../types';
 import { nowISO, uid } from '../lib/format';
 import {
   ApiError,
+  type BaseRef,
   answerClarification as answerClarificationApi,
   cancelClarification as cancelClarificationApi,
   createTask,
@@ -18,10 +19,11 @@ import {
   deleteTask,
   getTask,
   listTasks,
-  taskEventsUrl,
   uploadFile,
 } from '../api/client';
 import { isActiveStatus, toSession, toSessionStub } from '../services/backend/map';
+import { readTaskIdFromPath, taskPath } from '../lib/routing';
+import { createTaskEventStream } from '../lib/sse/liveTaskStream';
 
 export type DialogKind = 'share' | 'export' | 'delete' | 'help' | null;
 export type RightTab = 'preview' | 'lineage' | 'validation';
@@ -71,16 +73,9 @@ interface Actions {
   regenerate: () => Promise<void>;
 }
 
-const TASK_HASH = /^#\/tasks\/([0-9a-f-]{36})$/i;
-
-function readHashTaskId(): string | null {
-  const matched = TASK_HASH.exec(window.location.hash);
-  return matched ? matched[1] : null;
-}
-
-function writeHashTaskId(id: string | null): void {
-  const next = id && !id.startsWith('local-') ? `#/tasks/${id}` : '#/tasks';
-  if (window.location.hash !== next) {
+function writeTaskPath(id: string | null): void {
+  const next = taskPath(id);
+  if (window.location.pathname !== next) {
     window.history.replaceState(null, '', next);
   }
 }
@@ -127,6 +122,21 @@ const initialState: AppState = {
 };
 
 let localSeq = 0;
+
+function createLocalSession(): Session {
+  localSeq += 1;
+  return {
+    id: `local-${Date.now()}-${localSeq}`,
+    title: '新任务',
+    status: 'queued',
+    created_at: nowISO(),
+    updated_at: nowISO(),
+    messages: [],
+    uploads: [],
+    artifacts: [],
+    jobs: [],
+  };
+}
 
 function errorText(error: unknown): string {
   if (error instanceof ApiError) return error.message;
@@ -189,7 +199,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         upsertSession(toSession(detail));
         setState((prev) => ({
           ...prev,
-          streaming: isActiveStatus(detail.status),
+          streaming:
+            prev.activeId === taskId
+              ? isActiveStatus(detail.status)
+              : prev.streaming,
         }));
         return detail;
       } catch (error) {
@@ -205,13 +218,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const page = await listTasks();
       setState((prev) => {
         const known = new Map(prev.sessions.map((session) => [session.id, session]));
+        const remoteIds = new Set(page.items.map((item) => item.task_id));
+        const localDrafts = prev.sessions.filter(
+          (session) =>
+            session.id.startsWith('local-') && !remoteIds.has(session.id),
+        );
         const sessions = page.items.map((item) => {
           const existing = known.get(item.task_id);
           return existing
             ? { ...existing, title: item.title, status: item.status as TaskStatus, updated_at: item.updated_at }
             : toSessionStub(item);
         });
-        return { ...prev, sessions, connection: 'connected' };
+        return {
+          ...prev,
+          sessions: [...localDrafts, ...sessions],
+          connection: 'connected',
+        };
       });
     } catch {
       setState((prev) => ({ ...prev, connection: 'offline' }));
@@ -237,29 +259,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const watchTask = useCallback(
     (taskId: string) => {
       closeStream();
-      const source = new EventSource(taskEventsUrl(taskId));
-      sourceRef.current = source;
-      setState((prev) => ({ ...prev, connection: 'connected' }));
-
-      const handle = () => scheduleRefresh(taskId);
-      const types = [
-        'task.queued',
-        'task.started',
-        'plan.created',
-        'clarification.required',
-        'job.waiting',
-        'job.status',
-        'job.blocked',
-        'tool.started',
-        'tool.finished',
-        'validation.finished',
-        'artifact.ready',
-        'turn.finished',
-        'task.finished',
-      ];
-      for (const type of types) {
-        source.addEventListener(type, (event) => {
-          handle();
+      let activeSource: EventSource | null = null;
+      const source = createTaskEventStream(taskId, {
+        onEvent: (type, event) => {
+          scheduleRefresh(taskId);
           if (type === 'task.finished' || type === 'turn.finished') {
             window.setTimeout(() => {
               void loadTask(taskId);
@@ -276,13 +279,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           } catch {
             /* 单条事件解析失败不影响流 */
           }
-        });
-      }
-      source.onerror = () => {
-        source.close();
-        sourceRef.current = null;
-        setState((prev) => ({ ...prev, connection: 'offline' }));
-      };
+        },
+        onOpen: () => {
+          if (sourceRef.current !== activeSource) return;
+          setState((prev) => ({ ...prev, connection: 'connected' }));
+          scheduleRefresh(taskId);
+        },
+        onError: () => {
+          if (sourceRef.current !== activeSource) return;
+          // EventSource reconnects automatically and preserves Last-Event-ID.
+          setState((prev) => ({ ...prev, connection: 'reconnecting' }));
+        },
+      });
+      activeSource = source;
+      sourceRef.current = source;
+      setState((prev) => ({ ...prev, connection: 'connected' }));
     },
     [closeStream, loadTask, scheduleRefresh, toast],
   );
@@ -291,10 +302,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     void refreshTasks().then(() => {
-      const fromHash = readHashTaskId();
-      if (fromHash && stateRef.current.sessions.some((item) => item.id === fromHash)) {
-        selectSessionRef.current(fromHash);
-      }
+      const fromPath = readTaskIdFromPath(window.location.pathname);
+      if (fromPath) selectSessionRef.current(fromPath);
     });
     return () => {
       closeStream();
@@ -304,10 +313,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const selectSession = useCallback(
     (id: string) => {
-      writeHashTaskId(id);
+      writeTaskPath(id);
       setUi({ activeId: id, rightOpen: false, previewPage: 1 });
       const session = stateRef.current.sessions.find((item) => item.id === id);
-      if (session && session.messages.length === 0) {
+      if (!session || session.messages.length === 0) {
         void loadTask(id).then((detail) => {
           if (detail && isActiveStatus(detail.status)) watchTask(id);
         });
@@ -321,34 +330,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   selectSessionRef.current = selectSession;
 
   useEffect(() => {
-    const onHashChange = () => {
-      const id = readHashTaskId();
-      if (id && stateRef.current.sessions.some((item) => item.id === id)) {
-        selectSessionRef.current(id);
-      }
+    const onPopState = () => {
+      const id = readTaskIdFromPath(window.location.pathname);
+      if (id) selectSessionRef.current(id);
+      else setUi({ activeId: null, rightOpen: false, selectedArtifactId: null });
     };
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
-  }, []);
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [setUi]);
 
   const newSession = useCallback(() => {
-    writeHashTaskId(null);
-    localSeq += 1;
-    const session: Session = {
-      id: `local-${Date.now()}-${localSeq}`,
-      title: '新任务',
-      status: 'queued',
-      created_at: nowISO(),
-      updated_at: nowISO(),
-      messages: [],
-      uploads: [],
-      artifacts: [],
-      jobs: [],
-    };
+    writeTaskPath(null);
+    const session = createLocalSession();
     setState((prev) => ({
       ...prev,
       sessions: [session, ...prev.sessions],
       activeId: session.id,
+      streaming: false,
       rightOpen: false,
       selectedArtifactId: null,
       draft: '',
@@ -368,9 +366,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
       try {
         await deleteTask(id);
-        closeStream();
         if (stateRef.current.activeId === id) {
-          writeHashTaskId(null);
+          closeStream();
+          writeTaskPath(null);
         }
         setState((prev) => ({
           ...prev,
@@ -390,6 +388,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const uploadIds = session.uploads
         .filter((item) => item.status === 'validated')
         .map((item) => item.upload_id);
+      const baseRefs: BaseRef[] = session.uploads
+        .filter((item) => item.status === 'validated' && item.file_id)
+        .map((item) => ({ kind: 'uploaded_file', id: item.file_id! }));
       const isLocal = session.id.startsWith('local-');
 
       const userMessage: Message = {
@@ -400,31 +401,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         attachments: session.uploads.length > 0 ? session.uploads : undefined,
       };
 
-      setState((prev) => ({
-        ...prev,
-        streaming: true,
-        draft: '',
-        sessions: prev.sessions.map((item) =>
-          item.id === session.id
-            ? {
-                ...item,
-                title: item.title === '新任务' ? text.slice(0, 28) : item.title,
-                status: 'running',
-                updated_at: nowISO(),
-                messages: [...item.messages, userMessage],
-                uploads: [],
-              }
-            : item,
-        ),
-      }));
+      setState((prev) => {
+        const optimistic: Session = {
+          ...session,
+          title: session.title === '新任务' ? text.slice(0, 28) : session.title,
+          status: 'running',
+          updated_at: nowISO(),
+          messages: [...session.messages, userMessage],
+          uploads: [],
+        };
+        const exists = prev.sessions.some((item) => item.id === session.id);
+        return {
+          ...prev,
+          activeId: isLocal ? session.id : prev.activeId,
+          streaming: true,
+          draft: '',
+          sessions: exists
+            ? prev.sessions.map((item) =>
+                item.id === session.id ? optimistic : item,
+              )
+            : [optimistic, ...prev.sessions],
+        };
+      });
 
       try {
         const detail = isLocal
           ? await createTask(text, uploadIds)
-          : await createTurn(session.id, text, uploadIds);
+          : await createTurn(session.id, text, baseRefs);
 
         const created = toSession(detail);
         if (isLocal) {
+          writeTaskPath(created.id);
           setState((prev) => ({
             ...prev,
             sessions: prev.sessions.map((item) =>
@@ -438,7 +445,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         watchTask(detail.task_id);
       } catch (error) {
         toast(errorText(error), 'error');
-        setState((prev) => ({ ...prev, streaming: false }));
+        setState((prev) => ({
+          ...prev,
+          streaming: false,
+          draft: prev.draft || text,
+          sessions: prev.sessions.map((item) =>
+            item.id === session.id
+              ? {
+                  ...item,
+                  title: session.title,
+                  status: session.status,
+                  updated_at: session.updated_at,
+                  messages: session.messages,
+                  uploads: session.uploads,
+                }
+              : item,
+          ),
+        }));
       }
     },
     [toast, upsertSession, watchTask],
@@ -449,11 +472,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const trimmed = text.trim();
       if (!trimmed) return;
       const current = stateRef.current;
-      const session = current.sessions.find((item) => item.id === current.activeId);
-      if (!session) {
-        toast('请先新建任务', 'info');
-        return;
-      }
+      const session =
+        current.sessions.find((item) => item.id === current.activeId) ??
+        createLocalSession();
       if (current.streaming) {
         toast('当前轮次还在执行，完成后再发送', 'info');
         return;
@@ -527,11 +548,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const uploadFiles = useCallback(
     async (files: File[]) => {
       const current = stateRef.current;
-      const sessionId = current.activeId;
-      if (!sessionId) {
-        toast('请先新建任务，再上传文件', 'info');
-        return;
-      }
+      const sessionId = current.activeId ?? newSession();
 
       for (const file of files) {
         const placeholder: UploadRecord = {
@@ -581,7 +598,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [patchSession, toast],
+    [newSession, patchSession, toast],
   );
 
   const removeUpload = useCallback(

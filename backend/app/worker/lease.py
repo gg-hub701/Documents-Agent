@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import uuid4
 
@@ -188,12 +188,26 @@ class LeaseManager:
                     return None
                 session.commit()
                 return expires_at
-        except OperationalError:
-            # A single local worker can own the only write transaction while a
-            # model call is in flight; renewing the lease then contends with
-            # itself. Treat that as "still alive" and renew on the next beat
-            # instead of failing the whole turn.
-            return expires_at
+        except OperationalError as exc:
+            if not _is_sqlite_lock_error(exc):
+                raise
+            # A lock can be transient while the local worker owns the write
+            # transaction. Do not report an extension that was never persisted:
+            # only continue when the database still confirms an unexpired lease.
+            deadline = self._owned_lease_deadline(task_id)
+            if deadline is not None and deadline.tzinfo is None:
+                deadline = deadline.replace(tzinfo=UTC)
+            return deadline if deadline is not None and deadline > now else None
+
+    def _owned_lease_deadline(self, task_id: str) -> datetime | None:
+        with self._session_factory() as session:
+            return session.scalar(
+                select(Task.lease_expires_at).where(
+                    Task.id == task_id,
+                    Task.lease_owner == self._worker_id,
+                    Task.status.in_(ACTIVE_TASK_STATUSES),
+                ),
+            )
 
     def holds_lease(self, task_id: str) -> bool:
         with self._session_factory() as session:
@@ -256,6 +270,15 @@ def _lease_free(now: datetime) -> ColumnElement[bool]:
         Task.lease_expires_at.is_(None),
         Task.lease_expires_at <= now,
     )
+
+
+def _is_sqlite_lock_error(error: OperationalError) -> bool:
+    original = error.orig
+    code = getattr(original, "sqlite_errorcode", None)
+    if code in {5, 6}:
+        return True
+    message = str(original or error).lower()
+    return "database is locked" in message or "database table is locked" in message
 
 
 def _interrupt_task(session: Session, task: Task, now: datetime) -> RecoveredTask:

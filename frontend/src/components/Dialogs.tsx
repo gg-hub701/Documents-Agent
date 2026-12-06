@@ -3,6 +3,7 @@ import { Icon } from './Icon';
 import { useApp } from '../store/useAppStore';
 import { taskArchiveUrl } from '../api/client';
 import { exportSession, downloadArtifactsZip } from '../lib/export';
+import { isDeliverableArtifact } from '../lib/artifacts';
 import type { ExportFormat } from '../types';
 
 const EXPORT_FORMATS: { value: ExportFormat; label: string; note: string }[] = [
@@ -105,7 +106,7 @@ function ShareDialog({ onClose }: { onClose: () => void }) {
 function ExportDialog({ onClose }: { onClose: () => void }) {
   const { active, actions } = useApp();
   if (!active) return null;
-  const artifacts = active.artifacts ?? [];
+  const artifacts = (active.artifacts ?? []).filter(isDeliverableArtifact);
 
   return (
     <Modal title="导出记录" subtitle="导出的内容来自当前任务的执行记录，不影响已交付产物。" onClose={onClose}>

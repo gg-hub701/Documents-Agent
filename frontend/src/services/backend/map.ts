@@ -68,20 +68,31 @@ function labelFor(artifact: ArtifactDto, detail: TaskDetailDto): string {
 }
 
 export function toArtifact(artifact: ArtifactDto, detail: TaskDetailDto): Artifact {
+  const state = artifact.state as Artifact['state'];
   return {
     artifact_id: artifact.artifact_id,
     job_id: artifact.job_id ?? '',
     label: labelFor(artifact, detail),
     format: artifact.format as FileFormat,
     size_bytes: artifact.size_bytes,
-    kind: artifact.kind === 'intermediate' ? 'intermediate' : 'result',
+    kind: artifact.kind as Artifact['kind'],
+    state,
     sha256: artifact.sha256,
+    warning:
+      state === 'staged'
+        ? '该文件仍是暂存状态，验证并发布前不可交付'
+        : state === 'failed'
+          ? '该文件生成失败，没有可交付内容'
+          : state === 'deleted'
+            ? '该文件已被删除'
+            : undefined,
   };
 }
 
 export function toUpload(record: UploadedFileDto): UploadRecord {
   return {
     upload_id: record.upload_id,
+    file_id: record.file_id,
     original_name: record.original_name,
     format: record.format,
     size_bytes: record.size_bytes,
@@ -97,7 +108,7 @@ function buildMessages(detail: TaskDetailDto, artifacts: Artifact[], jobs: Job[]
     const bucket = byTurn.get(message.turn_id) ?? [];
     bucket.push({
       id: message.message_id,
-      role: message.role === 'system' ? 'system_notice' : message.role,
+      role: message.role,
       content: message.content,
       created_at: message.created_at,
     });
@@ -140,7 +151,7 @@ function buildMessages(detail: TaskDetailDto, artifacts: Artifact[], jobs: Job[]
     for (const message of detail.messages ?? []) {
       messages.push({
         id: message.message_id,
-        role: message.role === 'system' ? 'system_notice' : message.role,
+        role: message.role,
         content: message.content,
         created_at: message.created_at,
       });
@@ -208,5 +219,12 @@ export function toSessionStub(summary: TaskSummaryDto): Session {
 }
 
 export function isActiveStatus(status: TaskStatus | string): boolean {
-  return ['queued', 'running', 'awaiting_clarification'].includes(String(status));
+  return [
+    'queued',
+    'running',
+    'waiting_dependency',
+    'validating',
+    'repairing',
+    'awaiting_clarification',
+  ].includes(String(status));
 }
