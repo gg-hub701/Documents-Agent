@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 
 from app.api.schemas.uploads import SupportedFormat
 from app.conversion.engine import ConversionRequest, convert_document
 from app.conversion.text_table import export_xlsx_sheets_to_csv
+from app.infrastructure.observability import log_event
 from app.worker.tool_registry import ToolContext, ToolOutput, ToolResult
 
 _CONVERSION_FAILURE = "文件转换失败"
+_MAX_ERROR_DETAIL = 1000
 _IMAGE_FORMATS = frozenset(
     {
         SupportedFormat.PNG,
@@ -74,8 +77,26 @@ class DocumentConversionHandler:
                 request,
                 office_gate=context.office_gate,
             )
-        except Exception:
-            return ToolResult.failed("TOOL_FAILED", _CONVERSION_FAILURE)
+        except Exception as exc:
+            detail = _failure_detail(exc)
+            log_event(
+                "document.conversion_failed",
+                level=logging.ERROR,
+                exc_info=True,
+                source_format=source.format.value,
+                target_format=target_format.value,
+                error=detail,
+            )
+            return ToolResult(
+                status="failed",
+                summary=_CONVERSION_FAILURE,
+                error_code="TOOL_FAILED",
+                error_message=f"{_CONVERSION_FAILURE}: {detail}",
+                evidence={
+                    "error_type": type(exc).__name__,
+                    "error_detail": detail,
+                },
+            )
 
         output_path = _staged_output(result.output_path, context.staged_dir)
         if output_path is None or not output_path.is_file():
@@ -152,3 +173,9 @@ def _staged_output(output: Path, staged_dir: Path) -> Path | None:
 def _display_name(value: str) -> str:
     name = value.replace("\\", "/").rsplit("/", 1)[-1].strip()
     return name or "document"
+
+
+def _failure_detail(error: Exception) -> str:
+    detail = str(error).strip() or "no error detail"
+    labeled = f"{type(error).__name__}: {detail}"
+    return labeled[-_MAX_ERROR_DETAIL:]

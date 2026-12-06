@@ -32,10 +32,12 @@ class FakeModelCall:
 
 
 def _schema_details(exc: ValidationError) -> tuple[str, ...]:
-    return tuple(
-        f"{'.'.join(str(part) for part in error['loc'])}:{error['type']}"
-        for error in exc.errors(include_input=False, include_url=False)
-    )
+    details: list[str] = []
+    for error in exc.errors(include_input=False, include_url=False):
+        location = ".".join(str(part) for part in error["loc"])
+        message = str(error["msg"]).replace("\n", " ").strip()
+        details.append(f"{location}:{error['type']}:{message}")
+    return tuple(details)
 
 
 def _digest(value: object) -> str:

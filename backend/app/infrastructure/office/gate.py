@@ -705,9 +705,12 @@ class OfficeComGate:
             )
             shutil.copy2(source, working_copy)
             com_source = working_copy
-        temporary = output.with_name(
-            f".{output.name}.{uuid4().hex}.partial{output.suffix}",
-        )
+        temporary_dir = root / ".office-tmp"
+        temporary_dir.mkdir(parents=True, exist_ok=True)
+        # Word's COM exporter still uses legacy MAX_PATH handling. Keep the
+        # temporary output near the workspace root instead of the deeply
+        # nested task staging directory represented by ``output.parent``.
+        temporary = temporary_dir / f"{uuid4().hex}{output.suffix}"
         try:
             with _COM_SEMAPHORE:
                 self._runner.run(

@@ -124,6 +124,253 @@ def test_excel_transform_deduplicates_cleans_filters_sorts_summarizes_and_charts
     workbook.close()
 
 
+def test_excel_single_summary_column_can_be_charted_and_verified(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "summary-source.xlsx"
+    output = tmp_path / "summary-output.xlsx"
+    _make_orders(source)
+
+    transform_excel_document(
+        source,
+        output,
+        workspace_root=tmp_path,
+        plan=ExcelTransformPlan(
+            operations=[
+                ExcelOperation(
+                    operation="clean_whitespace",
+                    sheet="Orders",
+                ),
+                ExcelOperation(
+                    operation="group_summary",
+                    sheet="Orders",
+                    group_by=["department"],
+                    aggregations={"amount": ["sum"]},
+                    output_sheet="Summary",
+                ),
+                ExcelOperation(
+                    operation="add_bar_chart",
+                    sheet="Summary",
+                    title="Department totals",
+                    category_column="department",
+                    value_columns=["amount"],
+                    anchor="D2",
+                ),
+            ],
+            expected_cells={
+                "Summary!A1": "department",
+                "Summary!B1": "amount",
+                "Summary!B2": 60,
+            },
+        ),
+    )
+
+    workbook = openpyxl.load_workbook(output, data_only=False)
+    summary = workbook["Summary"]
+    assert [summary.cell(1, column).value for column in range(1, 3)] == [
+        "department",
+        "amount",
+    ]
+    assert [summary.cell(row, 2).value for row in range(2, 4)] == [60, 30]
+    assert len(summary._charts) == 1
+    workbook.close()
+
+
+def test_excel_dedup_output_sheet_can_feed_summary_chart_and_legacy_header_alias(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "dedup-summary-source.xlsx"
+    output = tmp_path / "dedup-summary-output.xlsx"
+    _make_orders(source)
+
+    transform_excel_document(
+        source,
+        output,
+        workspace_root=tmp_path,
+        plan=ExcelTransformPlan(
+            operations=[
+                ExcelOperation(
+                    operation="clean_whitespace",
+                    sheet="Orders",
+                ),
+                ExcelOperation(
+                    operation="drop_duplicates",
+                    sheet="Orders",
+                    columns=["order_id"],
+                    output_sheet="Deduped",
+                ),
+                ExcelOperation(
+                    operation="group_summary",
+                    sheet="Deduped",
+                    group_by=["department"],
+                    aggregations={"amount": ["sum"]},
+                    output_sheet="Summary",
+                ),
+                ExcelOperation(
+                    operation="add_bar_chart",
+                    sheet="Summary",
+                    title="Department totals",
+                    category_column="department",
+                    value_columns=["amount_sum"],
+                    anchor="D2",
+                ),
+            ],
+            expected_cells={
+                "Deduped!A1": "order_id",
+                "Deduped!A2": 1,
+                "Summary!B1": "amount_sum",
+                "Summary!B2": 50,
+            },
+        ),
+    )
+
+    workbook = openpyxl.load_workbook(output, data_only=False)
+    assert workbook["Orders"].max_row == 6
+    assert workbook["Deduped"].max_row == 5
+    assert workbook.sheetnames[0] == "Summary"
+    assert workbook.active.title == "Summary"
+    summary = workbook["Summary"]
+    assert [summary.cell(1, column).value for column in (1, 2)] == [
+        "department",
+        "amount",
+    ]
+    assert [summary.cell(row, 2).value for row in range(2, 4)] == [50, 30]
+    assert len(summary._charts) == 1
+    workbook.close()
+
+
+def test_excel_fill_missing_accepts_multiple_columns(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "fill-columns-source.xlsx"
+    output = tmp_path / "fill-columns-output.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.append(["amount", "count", "name"])
+    sheet.append([None, None, "A"])
+    sheet.append([10, 2, "B"])
+    workbook.save(source)
+    workbook.close()
+
+    transform_excel_document(
+        source,
+        output,
+        workspace_root=tmp_path,
+        plan=ExcelTransformPlan(
+            operations=[
+                ExcelOperation(
+                    operation="fill_missing",
+                    sheet="Sheet",
+                    columns=["amount", "count"],
+                    value=0,
+                ),
+            ],
+        ),
+    )
+
+    result = openpyxl.load_workbook(output, data_only=True)
+    sheet = result["Sheet"]
+    assert [sheet.cell(2, column).value for column in (1, 2)] == [0, 0]
+    result.close()
+
+
+def test_excel_demo_clean_dedup_fill_summarize_and_chart(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "demo-orders.xlsx"
+    output = tmp_path / "demo-orders-output.xlsx"
+    _make_orders(source)
+
+    transform_excel_document(
+        source,
+        output,
+        workspace_root=tmp_path,
+        plan=ExcelTransformPlan(
+            operations=[
+                ExcelOperation(
+                    operation="clean_whitespace",
+                    sheet="Orders",
+                ),
+                ExcelOperation(
+                    operation="drop_duplicates",
+                    sheet="Orders",
+                    columns=["order_id"],
+                    output_sheet="Deduped",
+                ),
+                ExcelOperation(
+                    operation="fill_missing",
+                    sheet="Deduped",
+                    columns=["amount"],
+                    value=0,
+                ),
+                ExcelOperation(
+                    operation="group_summary",
+                    sheet="Deduped",
+                    group_by=["department"],
+                    aggregations={"amount": ["sum"]},
+                    output_sheet="Summary",
+                ),
+                ExcelOperation(
+                    operation="add_bar_chart",
+                    sheet="Summary",
+                    title="Department totals",
+                    category_column="department",
+                    value_columns=["amount"],
+                    anchor="D2",
+                ),
+            ],
+            expected_cells={
+                "Summary!B1": "amount",
+                "Summary!B2": 50,
+                "Summary!B3": 30,
+            },
+        ),
+    )
+
+    workbook = openpyxl.load_workbook(output, data_only=True)
+    assert workbook["Deduped"].max_row == 5
+    assert workbook.sheetnames[0] == "Summary"
+    assert workbook.active.title == "Summary"
+    assert len(workbook["Summary"]._charts) == 1
+    workbook.close()
+
+
+def test_excel_bare_expected_cells_use_the_final_operation_sheet(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "bare-expected-source.xlsx"
+    output = tmp_path / "bare-expected-output.xlsx"
+    _make_orders(source)
+
+    transform_excel_document(
+        source,
+        output,
+        workspace_root=tmp_path,
+        plan=ExcelTransformPlan(
+            operations=[
+                ExcelOperation(
+                    operation="drop_duplicates",
+                    sheet="Orders",
+                    columns=["order_id"],
+                    output_sheet="Deduped",
+                ),
+            ],
+            expected_cells={
+                "A1": "order_id",
+                "A2": 1,
+                "A3": 2,
+            },
+        ),
+    )
+
+    workbook = openpyxl.load_workbook(output, data_only=False)
+    assert workbook["Deduped"].max_row == 5
+    assert workbook.sheetnames[0] == "Deduped"
+    assert workbook.active.title == "Deduped"
+    workbook.close()
+
+
 def test_excel_recalculation_verifies_formula_cache_and_expected_cells(
     tmp_path: Path,
 ) -> None:

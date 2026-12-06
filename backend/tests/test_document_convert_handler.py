@@ -54,6 +54,17 @@ class PdfWritingGate:
         raise AssertionError("Excel PDF conversion is outside this task")
 
 
+class FailingWordGate(PdfWritingGate):
+    def render_word_to_pdf(
+        self,
+        source_path: str | Path,
+        output_path: str | Path,
+        workspace_root: str | Path,
+    ) -> Path:
+        del source_path, output_path, workspace_root
+        raise RuntimeError("synthetic COM HRESULT E_FAIL")
+
+
 def _write_pdf(path: Path) -> None:
     document = pymupdf.open()
     page = document.new_page()
@@ -84,6 +95,27 @@ async def test_word_to_pdf_conversion_publishes_staged_pdf(
     with pymupdf.open(result.output_path) as converted:
         assert len(converted) == 1
     assert gate.calls[0][0] == "word"
+
+
+@pytest.mark.asyncio
+async def test_word_to_pdf_conversion_preserves_low_level_failure_detail(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "report.docx"
+    Document().save(source)
+    context = make_convert_context(
+        source,
+        "docx",
+        office_gate=FailingWordGate(),
+    )
+
+    result = await DocumentConversionHandler().execute(context)
+
+    assert result.status == "failed"
+    assert result.error_code == "TOOL_FAILED"
+    assert result.error_message is not None
+    assert "RuntimeError" in result.error_message
+    assert "HRESULT E_FAIL" in result.error_message
 
 
 @pytest.mark.asyncio

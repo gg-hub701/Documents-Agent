@@ -30,7 +30,7 @@ class OpenAICompatConfig:
     timeout_seconds: float = 60.0
     max_attempts: int = 3
     backoff_seconds: float = 0.5
-    max_schema_replans: int = 1
+    max_schema_replans: int = 2
 
     def __post_init__(self) -> None:
         parsed = urlsplit(self.base_url)
@@ -99,7 +99,7 @@ class OpenAICompatConfig:
                 "MODEL_REQUEST_TIMEOUT_SECONDS",
             ),
             max_schema_replans=_non_negative_int(
-                source.get("DOC_AGENT_MAX_SCHEMA_REPLANS", "1"),
+                source.get("DOC_AGENT_MAX_SCHEMA_REPLANS", "2"),
                 "DOC_AGENT_MAX_SCHEMA_REPLANS",
             ),
         )
@@ -184,10 +184,12 @@ class ModelUsage:
 
 
 def _schema_details(exc: ValidationError) -> tuple[str, ...]:
-    return tuple(
-        f"{'.'.join(str(part) for part in error['loc'])}:{error['type']}"
-        for error in exc.errors(include_input=False, include_url=False)
-    )
+    details: list[str] = []
+    for error in exc.errors(include_input=False, include_url=False):
+        location = ".".join(str(part) for part in error["loc"])
+        message = str(error["msg"]).replace("\n", " ").strip()
+        details.append(f"{location}:{error['type']}:{message}")
+    return tuple(details)
 
 
 def _digest(value: JsonValue) -> str:
@@ -314,6 +316,21 @@ _OPERATION_GUIDANCE: dict[ModelOperation, str] = {
 }
 
 
+def _operation_guidance(operation: ModelOperation) -> str:
+    guidance = _OPERATION_GUIDANCE.get(operation, "")
+    if operation is ModelOperation.UNDERSTAND:
+        guidance += (
+            " files.conversion_targets is the only allowed set of conversion "
+            "targets; clarification options must not offer any other format."
+            " Interpret PPT page numbers as 1-based slide order."
+            " For Chinese Word sizes, 一号 is 26pt and 小四 is 12pt."
+            " For spreadsheets, deduplicate by the requested key before grouping."
+            " Ask for clarification only when a required target or edit scope is"
+            " genuinely ambiguous."
+        )
+    return guidance
+
+
 class OpenAICompatGateway:
     def __init__(
         self,
@@ -436,7 +453,7 @@ class OpenAICompatGateway:
         )
         user_value: dict[str, JsonValue] = {
             "operation": operation.value,
-            "guidance": _OPERATION_GUIDANCE.get(operation, ""),
+            "guidance": _operation_guidance(operation),
             "input": input_value,
             "output_schema": cast(JsonValue, schema.model_json_schema()),
         }

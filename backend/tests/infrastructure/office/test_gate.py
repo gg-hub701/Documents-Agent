@@ -81,6 +81,48 @@ def test_gate_serializes_com_and_renders_word_to_new_pdf(
     assert all(source.read_bytes() == b"fake docx" for source in sources)
 
 
+def test_gate_keeps_office_temporary_output_below_legacy_windows_path_limit(
+    tmp_path: Path,
+) -> None:
+    class PathLimitedRunner(RecordingRunner):
+        def run(
+            self,
+            application: str,
+            source: Path,
+            output: Path,
+            operation: str,
+            timeout_seconds: int,
+        ) -> None:
+            if len(str(output)) >= 260:
+                raise RuntimeError("synthetic Windows relative path limit failure")
+            super().run(
+                application,
+                source,
+                output,
+                operation,
+                timeout_seconds,
+            )
+
+    deep = tmp_path
+    while len(str(deep / "result.pdf")) < 235:
+        deep = deep / ("nested-" + "x" * 32)
+    deep.mkdir(parents=True)
+    source = deep / "input-0.docx"
+    output = deep / "result.pdf"
+    source.write_bytes(b"fake docx")
+    runner = PathLimitedRunner(delay=0)
+    gate = OfficeComGate(
+        timeout_seconds=10,
+        runner=runner,
+        platform="win32",
+    )
+
+    gate.render_word_to_pdf(source, output, tmp_path)
+
+    assert output.read_bytes().startswith(b"%PDF")
+    assert len(runner.calls) == 1
+
+
 def test_gate_reports_timeout_and_rejects_overwrite(tmp_path: Path) -> None:
     class TimeoutRunner(RecordingRunner):
         def run(

@@ -935,8 +935,7 @@ def _docx_formatting_mismatches(
         for name, expected_value in item.items():
             if name == "locator":
                 continue
-            if name == "font_color" and isinstance(expected_value, str):
-                expected_value = expected_value.upper()
+            expected_compare = _format_comparison_value(name, expected_value)
             if name in paragraph_values:
                 observed = paragraph_values[name]
             else:
@@ -946,11 +945,14 @@ def _docx_formatting_mismatches(
                 ]
                 if not observed_values:
                     observed = None
-                elif all(value == expected_value for value in observed_values):
+                elif all(
+                    _format_comparison_value(name, value) == expected_compare
+                    for value in observed_values
+                ):
                     continue
                 else:
                     observed = observed_values
-            if observed != expected_value:
+            if _format_comparison_value(name, observed) != expected_compare:
                 mismatches.append(
                     {
                         "locator": locator,
@@ -1060,6 +1062,14 @@ def _word_run_value(run: Any, name: str, expected_value: object) -> object:
     return None
 
 
+def _format_comparison_value(name: str, value: object) -> object:
+    if name == "alignment" and isinstance(value, str):
+        return value.casefold()
+    if name == "font_color" and isinstance(value, str):
+        return value.upper()
+    return value
+
+
 def _pptx_formatting_mismatches(
     presentation: Any,
     raw_expected: object,
@@ -1119,8 +1129,7 @@ def _pptx_formatting_mismatches(
                 "table_column",
             }:
                 continue
-            if name == "font_color" and isinstance(expected_value, str):
-                expected_value = expected_value.upper()
+            expected_compare = _format_comparison_value(name, expected_value)
             if name in {
                 "alignment",
                 "space_before_pt",
@@ -1137,7 +1146,8 @@ def _pptx_formatting_mismatches(
                     for run in runs
                 ]
             if observed_values and all(
-                value == expected_value for value in observed_values
+                _format_comparison_value(name, value) == expected_compare
+                for value in observed_values
             ):
                 continue
             mismatches.append(
