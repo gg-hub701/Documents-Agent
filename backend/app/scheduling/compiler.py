@@ -7,13 +7,13 @@ the same job ids and the same artifact slots.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
 from pydantic import JsonValue
 
-from app.agent.intent import ConversionTarget, Intent, IntentOutput
+from app.agent.intent import ConversionTarget, Intent, IntentOutput, IntentStep
 from app.agent.roles import FileProfile
 from app.api.errors import ErrorCode
 from app.api.schemas.tasks import JobType, TaskKind
@@ -127,6 +127,12 @@ class PlanCompiler:
         if read_job is not None:
             jobs.append(read_job)
 
+        if self._conversion_precedes_edit(request.intent.steps):
+            jobs.extend(self._conversion_jobs(request, jobs))
+            jobs.extend(self._edit_jobs_after_conversion(request, jobs))
+            self._ensure_type_coverage(jobs, request.intent)
+            return jobs
+
         jobs.extend(self._edit_jobs(request, kinds))
 
         # Independent delivery intents start from their own inputs. Conversion
@@ -236,6 +242,73 @@ class PlanCompiler:
                     verification_checks=list(
                         _DEFAULT_VERIFICATION[JobType.EDIT]
                     ),
+                ),
+            )
+        return jobs
+
+    def _edit_jobs_after_conversion(
+        self,
+        request: CompileInput,
+        predecessors: list[PlanJob],
+    ) -> list[PlanJob]:
+        output = self._output_for(request.intent, request.files)
+        if output.format not in DIRECT_GENERATION_FORMATS:
+            raise PlanValidationError(
+                ErrorCode.VALIDATION_FAILED,
+                f"编辑步骤不能输出 {output.format.value}",
+                details={"output_format": output.format.value},
+            )
+
+        jobs: list[PlanJob] = []
+        editable_predecessors = [
+            job
+            for job in predecessors
+            if job.job_type is JobType.CONVERT
+            and job.output is not None
+            and job.output.format in DIRECT_GENERATION_FORMATS
+        ]
+        if not editable_predecessors:
+            raise PlanValidationError(
+                ErrorCode.JOB_INPUT_UNAVAILABLE,
+                "编辑步骤之前没有可编辑的转换产物",
+                details={"reason": "editable_conversion_output_missing"},
+            )
+
+        for index, predecessor in enumerate(editable_predecessors, start=1):
+            job_id = f"edit-{index}"
+            arguments: dict[str, JsonValue] = {
+                "output_label": output.label,
+                "hard_constraints": list(request.intent.hard_constraints),
+            }
+            if (
+                output.format is SupportedFormat.XLSX
+                and _requires_excel_recalculation(request.intent)
+            ):
+                arguments["recalculate"] = True
+            jobs.append(
+                PlanJob(
+                    job_id=job_id,
+                    job_type=JobType.EDIT,
+                    goal=self._goal_for_kind(request.intent, TaskKind.EDIT),
+                    input_refs=[
+                        PlanInputRef(
+                            kind="job_artifact",
+                            id=predecessor.job_id,
+                            role=FileRole.SOURCE_FILE,
+                            ordinal=0,
+                        ),
+                    ],
+                    depends_on=[predecessor.job_id],
+                    output=PlanOutput(
+                        format=output.format,
+                        artifact_slot=f"{job_id}-output",
+                    ),
+                    operation=PlanOperation(
+                        tool=EDIT_TOOL,
+                        arguments=arguments,
+                        expected_effect="按用户要求修改指定区域并输出新文件",
+                    ),
+                    verification_checks=list(_DEFAULT_VERIFICATION[JobType.EDIT]),
                 ),
             )
         return jobs
@@ -646,6 +719,21 @@ class PlanCompiler:
         )
 
     # --------------------------------------------------------------- helpers
+
+    @staticmethod
+    def _conversion_precedes_edit(steps: Sequence[IntentStep]) -> bool:
+        convert_index: int | None = None
+        edit_index: int | None = None
+        for index, step in enumerate(steps):
+            if step.task_kind is TaskKind.CONVERT and convert_index is None:
+                convert_index = index
+            elif step.task_kind is TaskKind.EDIT and edit_index is None:
+                edit_index = index
+        return (
+            convert_index is not None
+            and edit_index is not None
+            and convert_index < edit_index
+        )
 
     @staticmethod
     def _goal_for_kind(intent: Intent, task_kind: TaskKind) -> str:
