@@ -7,8 +7,9 @@ import { Clarification } from './Clarification';
 import { TurnNotice } from './TurnNotice';
 import { Composer } from './Composer';
 import { renderMarkdown } from '../lib/markdown';
-import { formatTime } from '../lib/format';
+import { formatBytes, formatTime } from '../lib/format';
 import { isDeliverableArtifact } from '../lib/artifacts';
+import { badgeOf, kindOf } from '../lib/ui';
 import type { Message } from '../types';
 
 const PROMPTS = [
@@ -76,11 +77,35 @@ function Turn({ message, last }: { message: Message; last: boolean }) {
   const running = message.streaming || (state.streaming && last && !isUser);
   const deliverables = (message.artifacts ?? []).filter(isDeliverableArtifact);
   const hasArtifacts = deliverables.length > 0;
+  const hasFailedJob = (message.jobs ?? []).some((job) =>
+    job.status === 'failed' || job.status === 'blocked' || job.status === 'interrupted',
+  );
 
   if (isUser) {
+    const attachments = message.attachments ?? [];
+    const openUpload = (fileId: string) =>
+      actions.setUi({ rightOpen: true, previewUploadId: fileId, selectedArtifactId: null });
     return (
       <article className="turn user">
-        <div className="user-bubble">{message.content}</div>
+        {message.content ? <div className="user-bubble">{message.content}</div> : null}
+        {attachments.length > 0 && (
+          <div className="user-files">
+            {attachments.map((file) => (
+              <button
+                key={file.upload_id}
+                className="user-file"
+                onClick={() => openUpload(file.file_id ?? file.upload_id)}
+                title="在右栏打开原件"
+              >
+                <span className={`file-kind ${kindOf(file.format)}`}>
+                  {badgeOf(file.format)}
+                </span>
+                <span className="ellipsis">{file.original_name}</span>
+                <span className="user-file__size">{formatBytes(file.size_bytes)}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="turn-time">{formatTime(message.created_at)}</div>
       </article>
     );
@@ -101,7 +126,7 @@ function Turn({ message, last }: { message: Message; last: boolean }) {
         <div className="run-text prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(message.content) }} />
       )}
 
-      {running && !message.content && !message.plan && (
+      {running && !message.content && !message.plan && !message.clarification && (
         <div className="skeleton" aria-label="正在思考">
           <span /><span /><span />
         </div>
@@ -115,11 +140,11 @@ function Turn({ message, last }: { message: Message; last: boolean }) {
 
       {hasArtifacts && <ArtifactRows artifacts={deliverables} />}
 
-      {!running && !message.content && !message.clarification && (
-        <TurnNotice message={message} running={running} isLast={last} />
+      {!running && !message.clarification && (
+        <TurnNotice message={message} />
       )}
 
-      {!running && (message.content || hasArtifacts) && (
+      {!running && (message.content || hasArtifacts || hasFailedJob) && (
         <div className="turn-actions">
           {message.content && (
             <button className="link-btn" onClick={copy}><Icon name="copy" size={12} />复制</button>

@@ -810,3 +810,358 @@
 .run .steps[hidden] {
   display: none;
 }
+
+/* T66/T68 —— 澄清卡片、错误诊断、转换摘要与血缘 */
+
+.clarify-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 10px;
+  color: var(--ink-3);
+  font-size: 11.5px;
+}
+
+.clarify-head__mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.notice__diag {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 10px;
+  margin: 8px 0 10px;
+  padding-left: 1px;
+}
+
+.notice__diag dt {
+  color: var(--faint);
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.notice__diag dd {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.notice__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.convert {
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.convert__head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 9px;
+}
+
+.convert__label {
+  color: var(--ink-3);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+
+.convert__scale {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.convert__flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.convert__side {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+}
+
+.convert__side--target {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: var(--accent-soft);
+}
+
+.convert__fmt {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+
+.convert__arrow {
+  display: inline-flex;
+  color: var(--faint);
+}
+
+.convert__facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 9px;
+  color: var(--ink-3);
+  font-size: 11.5px;
+}
+
+.convert__dot {
+  color: var(--faint);
+}
+
+.convert__warnings {
+  display: grid;
+  gap: 5px;
+  margin: 9px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 11.5px;
+  list-style: none;
+}
+
+.convert__warnings li {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  line-height: 1.6;
+}
+
+.chain {
+  display: grid;
+  gap: 2px;
+  margin: 4px 0 12px;
+}
+
+.chain__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  border-bottom: 1px dashed color-mix(in srgb, var(--line) 70%, transparent);
+}
+
+.chain__row:last-child {
+  border-bottom: none;
+}
+
+.chain__row.is-current {
+  color: var(--ink);
+}
+
+.chain__mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--paper-deep);
+  color: var(--ink-3);
+}
+
+.chain__row--artifact .chain__mark {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.chain__main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.chain__title {
+  font-size: 12px;
+}
+
+.chain__meta {
+  color: var(--faint);
+  font-size: 10.5px;
+}
+
+.inspect-downloads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 2px 0 10px;
+}
+
+/* 对话里的上传文件：与用户气泡同一侧，点击在右栏打开原件 */
+.user-files {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.user-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 320px;
+  min-width: 0;
+  padding: 5px 9px 5px 7px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: rgba(255, 254, 251, 0.7);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.user-file:hover {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.user-file__size {
+  color: var(--ink-4);
+  font-size: 10.5px;
+  flex: none;
+}
+
+.canvas-file-static {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-left: 4px;
+}
+
+.canvas-file-static .faint {
+  font-size: 11px;
+  flex: none;
+}
+
+/* 右栏：Excel 多工作表与分页 */
+.sheet-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.sheet-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.sheet-tab:hover {
+  color: var(--ink);
+  border-color: var(--line);
+}
+
+.sheet-tab.active {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
+}
+
+.sheet-tab__count {
+  color: var(--ink-4);
+  font-size: 10px;
+}
+
+.sheet-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sheet-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* 失败/警告：只留技术细节折叠入口，不再有预设安抚话术 */
+.notice--tech {
+  margin-top: 10px;
+  padding: 2px 0;
+  border: none;
+  background: none;
+}
+
+.notice__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.notice__toggle:hover {
+  color: var(--ink);
+}
+
+.notice__toggle .count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--paper-deep);
+  color: var(--ink-3);
+  font-size: 10px;
+  line-height: 15px;
+}
+
+.notice-details {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 0;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  line-height: 1.65;
+  list-style: none;
+}
+
+.notice-details li::before {
+  content: "· ";
+  color: var(--faint);
+}
+

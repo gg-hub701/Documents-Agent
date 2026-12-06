@@ -51,6 +51,7 @@ export interface AppState {
   previewPage: number;
   viewSource: 'original' | 'result';
   selectedArtifactId: string | null;
+  previewUploadId: string | null;
   search: string;
   draft: string;
 }
@@ -117,6 +118,7 @@ const initialState: AppState = {
   previewPage: 1,
   viewSource: 'result',
   selectedArtifactId: null,
+  previewUploadId: null,
   search: '',
   draft: '',
 };
@@ -314,7 +316,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const selectSession = useCallback(
     (id: string) => {
       writeTaskPath(id);
-      setUi({ activeId: id, rightOpen: false, previewPage: 1 });
+      setUi({
+        activeId: id,
+        rightOpen: false,
+        selectedArtifactId: null,
+        previewUploadId: null,
+        previewPage: 1,
+      });
       const session = stateRef.current.sessions.find((item) => item.id === id);
       if (!session || session.messages.length === 0) {
         void loadTask(id).then((detail) => {
@@ -333,7 +341,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const onPopState = () => {
       const id = readTaskIdFromPath(window.location.pathname);
       if (id) selectSessionRef.current(id);
-      else setUi({ activeId: null, rightOpen: false, selectedArtifactId: null });
+      else {
+        setUi({
+          activeId: null,
+          rightOpen: false,
+          selectedArtifactId: null,
+          previewUploadId: null,
+        });
+      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -349,6 +364,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       streaming: false,
       rightOpen: false,
       selectedArtifactId: null,
+      previewUploadId: null,
       draft: '',
     }));
     return session.id;
@@ -382,6 +398,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     },
     [closeStream, toast],
   );
+
 
   const submit = useCallback(
     async (session: Session, text: string) => {
@@ -442,6 +459,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         } else {
           upsertSession({ ...created, messages: created.messages.length > 0 ? created.messages : [] });
         }
+        writeTaskPath(detail.task_id);
         watchTask(detail.task_id);
       } catch (error) {
         toast(errorText(error), 'error');

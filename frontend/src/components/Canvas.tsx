@@ -5,8 +5,18 @@ import { formatBytes } from '../lib/format';
 import { badgeOf, kindOf, shortHash, useDismiss } from '../lib/ui';
 import { downloadArtifactFile } from '../lib/export';
 import { isDeliverableArtifact } from '../lib/artifacts';
-import { getPreview } from '../api/client';
-import type { PreviewManifestDto } from '../api/client';
+import { friendlyWarning } from '../lib/warnings';
+import {
+  getPreview,
+  getPreviewPage,
+  getUploadPreview,
+  getUploadPreviewPage,
+  resultGroupDownloadUrl,
+  taskArchiveUrl,
+} from '../api/client';
+import { ConversionSummary } from './ConversionSummary';
+import { LineageChain } from './LineageChain';
+import type { PreviewManifestDto, PreviewTablePageDto } from '../api/client';
 import type { Artifact, Job } from '../types';
 
 function validationsOf(art: Artifact, jobs: Job[]) {
@@ -51,9 +61,16 @@ function TextSheet({ manifest }: { manifest: PreviewManifestDto }) {
   );
 }
 
-function TableSheet({ manifest }: { manifest: PreviewManifestDto }) {
-  const table = manifest.table;
-  if (!table) return null;
+function TableSheet({
+  table,
+  page,
+  onPage,
+}: {
+  table: PreviewTablePageDto;
+  page: number;
+  onPage: (page: number) => void;
+}) {
+  const totalPages = Math.max(Math.ceil(table.total_rows / table.page_size), 1);
   return (
     <div className="sheet sheet-table">
       <table>
@@ -75,7 +92,28 @@ function TableSheet({ manifest }: { manifest: PreviewManifestDto }) {
         </tbody>
       </table>
       <div className="sheet-foot">
-        共 {table.total_rows} 行{table.sheet_name ? ` · ${table.sheet_name}` : ''}
+        <span>
+          共 {table.total_rows} 行{table.sheet_name ? ` · ${table.sheet_name}` : ''}
+          {table.header_truncated ? ' · 表头已截断' : ''}
+        </span>
+        {totalPages > 1 && (
+          <span className="sheet-pager">
+            <button className="icon-btn" onClick={() => onPage(page - 1)} disabled={page <= 1} aria-label="上一页">
+              <Icon name="chevron-left" size={13} />
+            </button>
+            <span className="faint">
+              {page} / {totalPages}
+            </span>
+            <button
+              className="icon-btn"
+              onClick={() => onPage(page + 1)}
+              disabled={page >= totalPages || !table.next_cursor}
+              aria-label="下一页"
+            >
+              <Icon name="chevron-right" size={13} />
+            </button>
+          </span>
+        )}
       </div>
     </div>
   );
@@ -88,28 +126,60 @@ export function Canvas() {
   const [manifest, setManifest] = useState<PreviewManifestDto | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [tablePage, setTablePage] = useState<PreviewTablePageDto | null>(null);
+  const [sheet, setSheet] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
   const switchRef = useDismiss(switchOpen, () => setSwitchOpen(false));
 
   const artifacts = (active?.artifacts ?? []).filter(isDeliverableArtifact);
+  const jobs = active?.jobs ?? [];
+  const uploads = active?.uploads ?? [];
   const current = useMemo(
     () =>
       artifacts.find((a) => a.artifact_id === state.selectedArtifactId) ??
       artifacts[artifacts.length - 1],
     [artifacts, state.selectedArtifactId],
   );
+  const upload = useMemo(
+    () =>
+      state.previewUploadId
+        ? (uploads.find(
+            (item) =>
+              item.file_id === state.previewUploadId || item.upload_id === state.previewUploadId,
+          ) ?? null)
+        : null,
+    [uploads, state.previewUploadId],
+  );
+  const showingUpload = Boolean(upload);
 
   useEffect(() => {
-    if (!current) {
+    if (!current && !upload) {
       setManifest(null);
+      setTablePage(null);
       return;
     }
     let cancelled = false;
     setLoading(true);
     setPreviewError(null);
     setManifest(null);
-    getPreview(current.artifact_id)
+    setTablePage(null);
+    setSheet(null);
+    setPage(1);
+    const taskId = active?.id ?? '';
+    const request =
+      upload && taskId && !taskId.startsWith('local-')
+        ? getUploadPreview(taskId, upload.upload_id)
+        : current
+          ? getPreview(current.artifact_id)
+          : Promise.reject(new Error('nothing to preview'));
+    request
       .then((data) => {
-        if (!cancelled) setManifest(data);
+        if (cancelled) return;
+        setManifest(data);
+        if (data.kind === 'table') {
+          setTablePage(data.table ?? null);
+          setSheet(data.table?.sheet_name ?? data.sheets[0]?.name ?? null);
+        }
       })
       .catch((error: unknown) => {
         if (!cancelled) {
@@ -122,18 +192,39 @@ export function Canvas() {
     return () => {
       cancelled = true;
     };
-  }, [current?.artifact_id]);
+  }, [current?.artifact_id, upload?.upload_id, active?.id]);
 
   useEffect(() => {
     actions.setUi({ previewPage: 1 });
-  }, [current?.artifact_id]);
+  }, [current?.artifact_id, upload?.upload_id]);
+
+  const loadTable = (nextSheet: string | null, nextPage: number) => {
+    const taskId = active?.id ?? '';
+    if (!taskId) return;
+    setSheet(nextSheet);
+    setPage(nextPage);
+    const request =
+      upload && !taskId.startsWith('local-')
+        ? getUploadPreviewPage(taskId, upload.upload_id, nextPage, nextSheet)
+        : current
+          ? getPreviewPage(current.artifact_id, nextPage, nextSheet)
+          : null;
+    if (!request) return;
+    setLoading(true);
+    request
+      .then((data) => setTablePage(data))
+      .catch((error: unknown) =>
+        setPreviewError(error instanceof Error ? error.message : '预览加载失败'),
+      )
+      .finally(() => setLoading(false));
+  };
 
   if (!state.rightOpen) return null;
 
   const close = () => actions.setUi({ rightOpen: false });
 
   const download = () => {
-    if (!current) return;
+    if (!current || showingUpload) return;
     const name = downloadArtifactFile(current);
     actions.toast(
       name ? `已开始下载 ${name}` : '该产物暂无可下载内容',
@@ -141,10 +232,30 @@ export function Canvas() {
     );
   };
 
-  const checks = current ? validationsOf(current, active?.jobs ?? []) : [];
-  const sourceJob = current?.lineage?.source_job_id
-    ? (active?.jobs ?? []).find((j) => j.job_id === current.lineage!.source_job_id)
-    : undefined;
+  const currentJob = jobs.find((job) => job.job_id === current?.job_id);
+  const checks = current ? validationsOf(current, jobs) : [];
+
+  const openUrl = (url: string) => {
+    window.open(url, '_blank', 'noopener');
+  };
+
+  const downloadGroup = () => {
+    if (!current?.result_group_id) {
+      actions.toast('这个文件没有对应的结果组', 'info');
+      return;
+    }
+    openUrl(resultGroupDownloadUrl(current.result_group_id));
+    actions.toast('已开始打包下载这组结果', 'success');
+  };
+
+  const downloadAll = () => {
+    if (!active || active.id.startsWith('local-')) {
+      actions.toast('任务还没保存，暂不能批量下载', 'info');
+      return;
+    }
+    openUrl(taskArchiveUrl(active.id));
+    actions.toast('已开始打包下载全部交付', 'success');
+  };
 
   const pageIndex = Math.min(
     Math.max(state.previewPage, 1),
@@ -156,25 +267,35 @@ export function Canvas() {
     <aside className="canvas" aria-label="文档预览">
       <header className="canvas-head">
         <div className="canvas-file">
-          {current ? (
-            <button
-              className="canvas-file-btn"
-              onClick={() => setSwitchOpen((v) => !v)}
-              aria-expanded={switchOpen}
-            >
-              <span className={`file-kind ${kindOf(current.format)}`}>
-                {badgeOf(current.format)}
+          {current || upload ? (
+            showingUpload && upload ? (
+              <span className="canvas-file-static">
+                <span className={`file-kind ${kindOf(upload.format)}`}>
+                  {badgeOf(upload.format)}
+                </span>
+                <span className="name ellipsis">{upload.original_name}</span>
+                <span className="faint">原件只读</span>
               </span>
-              <span className="name ellipsis">{current.label}</span>
-              <Icon name="chevron-down" size={13} className="chev" />
-            </button>
+            ) : current ? (
+              <button
+                className="canvas-file-btn"
+                onClick={() => setSwitchOpen((v) => !v)}
+                aria-expanded={switchOpen}
+              >
+                <span className={`file-kind ${kindOf(current.format)}`}>
+                  {badgeOf(current.format)}
+                </span>
+                <span className="name ellipsis">{current.label}</span>
+                <Icon name="chevron-down" size={13} className="chev" />
+              </button>
+            ) : null
           ) : (
             <span className="faint" style={{ fontSize: 12.5, paddingLeft: 6 }}>
               暂无文件
             </span>
           )}
 
-          {switchOpen && current && (
+          {switchOpen && current && !showingUpload && (
             <div className="menu canvas-menu" ref={switchRef}>
               <div className="menu-label">本次交付 · {artifacts.length} 个文件</div>
               {artifacts.map((a) => (
@@ -209,7 +330,7 @@ export function Canvas() {
             onClick={download}
             title="下载"
             aria-label="下载"
-            disabled={!current}
+            disabled={!current || showingUpload}
           >
             <Icon name="download" size={16} />
           </button>
@@ -218,7 +339,7 @@ export function Canvas() {
             onClick={() => setInspect((v) => !v)}
             title="检查与来源"
             aria-label="检查与来源"
-            disabled={!current}
+            disabled={!current || showingUpload}
           >
             <Icon name="shield" size={16} />
           </button>
@@ -229,7 +350,7 @@ export function Canvas() {
       </header>
 
       <div className="canvas-scroll">
-        {!current ? (
+        {!current && !upload ? (
           <div className="canvas-empty">
             <Icon name="folder" size={26} />
             <div className="t">结果会出现在这里</div>
@@ -237,7 +358,17 @@ export function Canvas() {
           </div>
         ) : (
           <>
-            {inspect && (
+            {!showingUpload && current && (
+              <ConversionSummary
+                artifact={current}
+                job={currentJob}
+                jobs={jobs}
+                uploads={uploads}
+                manifest={manifest}
+              />
+            )}
+
+            {inspect && !showingUpload && current && (
               <section className="inspect">
                 <button className="inspect-head" onClick={() => setInspect(false)}>
                   <Icon name="shield" size={13} />
@@ -247,30 +378,42 @@ export function Canvas() {
                   <Icon name="chevron-down" size={12} />
                 </button>
                 <div className="inspect-body">
-                  <div className="inspect-sub">来源</div>
-                  <div className="inspect-row">
-                    <Icon name="doc" size={12} />
-                    <span>
-                      {sourceJob?.goal ?? '由当前任务直接生成'}
-                      {current.lineage?.conversion ? ` · ${current.lineage.conversion}` : ''}
-                    </span>
-                  </div>
+                  <div className="inspect-sub">血缘</div>
+                  <LineageChain
+                    artifact={current}
+                    job={currentJob}
+                    jobs={jobs}
+                    uploads={uploads}
+                  />
                   <div className="inspect-row">
                     <Icon name="link" size={12} />
                     <span className="mono">{shortHash(current.sha256, 16)}</span>
+                    {current.lineage?.conversion && (
+                      <span className="faint">· {current.lineage.conversion}</span>
+                    )}
+                  </div>
+
+                  <div className="inspect-sub">下载</div>
+                  <div className="inspect-downloads">
+                    <button className="btn btn-sm" onClick={download}>
+                      <Icon name="download" size={12} /> 此文件
+                    </button>
+                    {current.result_group_id && (
+                      <button className="btn btn-sm" onClick={downloadGroup}>
+                        <Icon name="folder" size={12} /> 本组打包
+                      </button>
+                    )}
+                    <button className="btn btn-sm" onClick={downloadAll}>
+                      <Icon name="folder" size={12} /> 全部交付
+                    </button>
                   </div>
                   {current.warning && (
                     <div className="inspect-row warn">
                       <Icon name="alert" size={12} />
-                      <span>{current.warning}</span>
+                      <span>{friendlyWarning(current.warning)}</span>
                     </div>
                   )}
-                  <div className="inspect-sub">验证</div>
-                  {checks.length === 0 && (
-                    <div className="inspect-row">
-                      <span>该文件没有附加验证记录</span>
-                    </div>
-                  )}
+                  {checks.length > 0 && <div className="inspect-sub">验证</div>}
                   {checks.map((c) => (
                     <div
                       className={`inspect-row ${c.status === 'failed' ? 'err' : c.status === 'warning' ? 'warn' : ''}`}
@@ -351,8 +494,26 @@ export function Canvas() {
               </>
             )}
 
-            {!loading && !previewError && manifest?.kind === 'table' && (
-              <TableSheet manifest={manifest} />
+            {!loading && !previewError && manifest?.kind === 'table' && tablePage && (
+              <>
+                {(manifest.sheets?.length ?? 0) > 1 && (
+                  <div className="sheet-tabs" role="tablist" aria-label="工作表">
+                    {manifest.sheets.map((item) => (
+                      <button
+                        key={item.index}
+                        role="tab"
+                        aria-selected={(sheet ?? tablePage.sheet_name) === item.name}
+                        className={`sheet-tab ${(sheet ?? tablePage.sheet_name) === item.name ? 'active' : ''}`}
+                        onClick={() => loadTable(item.name, 1)}
+                      >
+                        {item.name}
+                        <span className="sheet-tab__count">{item.row_count}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <TableSheet table={tablePage} page={page} onPage={(next) => loadTable(sheet, next)} />
+              </>
             )}
 
             {!loading && !previewError && manifest?.kind === 'text' && (
@@ -363,7 +524,7 @@ export function Canvas() {
               <div className="sheet sheet-page">
                 <img
                   src={manifest.image.large_url ?? manifest.image.thumbnail_url}
-                  alt={current.label}
+                  alt={upload?.original_name ?? current?.label ?? '文件预览'}
                 />
               </div>
             )}

@@ -44,7 +44,7 @@ test('uploads every supported format and creates a persisted task', async ({
     .fill('核对全部上传格式，并说明每个文件的处理风险。');
   await page.getByRole('button', { name: '发送', exact: true }).click();
 
-  await expect(page).toHaveURL(/\/tasks\/[0-9a-f-]{36}$/, { timeout: 30_000 });
+  await expect(page).toHaveURL(/(?:#\/tasks\/|\/tasks\/)[0-9a-f-]{36}$/, { timeout: 30_000 });
   const taskId = page.url().split('/').pop();
   expect(taskId).toBeTruthy();
 
@@ -74,7 +74,7 @@ test('rejects a malformed DOCX before task creation', async ({ page }) => {
 
   // 没有可用附件与指令时不能创建任务
   await expect(page.getByRole('button', { name: '发送', exact: true })).toBeDisabled();
-  await expect(page).not.toHaveURL(/\/tasks\/[0-9a-f-]{36}$/);
+  await expect(page).not.toHaveURL(/(?:#\/tasks\/|\/tasks\/)[0-9a-f-]{36}$/);
 });
 
 test('deletes an unconsumed upload through the protected browser flow', async ({

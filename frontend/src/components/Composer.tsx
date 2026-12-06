@@ -18,6 +18,8 @@ export function Composer() {
   // 已有对话轮次后不再展示历史附件，避免把上一轮的输入误当成待发送附件
   const uploads = active && active.messages.length === 0 ? active.uploads : [];
   const draft = state.draft;
+  const waiting =
+    active?.messages.some((message) => message.clarification?.status === 'pending') ?? false;
 
   useEffect(() => {
     const el = textRef.current;
@@ -89,8 +91,10 @@ export function Composer() {
           maxLength={8000}
           aria-label="任务指令"
           placeholder={
-            state.streaming
-              ? '正在执行，可随时停止…'
+            waiting
+              ? '在上面的卡片里补充信息后继续…'
+              : state.streaming
+                ? '正在执行，可随时停止…'
               : (active?.messages.length ?? 0) > 0
                 ? '接着说要改哪里，或追加一份新结果…'
                 : '说清你要的结果，或把文件拖进来…'
@@ -114,7 +118,7 @@ export function Composer() {
           <span className="composer-hint">
             {dragging ? '松开以添加文件' : draft.length > 0 ? `${draft.length} / 8000` : 'Enter 发送 · Shift 换行'}
           </span>
-          {state.streaming ? (
+          {state.streaming && !waiting ? (
             <button className="send stopping" onClick={actions.stopGeneration} title="停止生成" aria-label="停止生成">
               <Icon name="stop" size={13} solid />
             </button>

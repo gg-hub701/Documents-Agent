@@ -79,7 +79,7 @@ export interface BaseRef {
 export interface JobInputRefDto {
   kind: string;
   role: string;
-  ref_id: string;
+  id: string;
 }
 
 export interface JobDto {
@@ -344,6 +344,51 @@ export async function uploadFile(file: File): Promise<UploadRecordDto> {
 
 export function getPreview(artifactId: string): Promise<PreviewManifestDto> {
   return apiRequest(`/artifacts/${encodeURIComponent(artifactId)}/preview`);
+}
+
+export interface PreviewTablePageDto {
+  columns: PreviewTableColumnDto[];
+  rows: string[][];
+  page: number;
+  page_size: number;
+  total_rows: number;
+  next_cursor: string | null;
+  sheet_name: string | null;
+  header_truncated: boolean;
+}
+
+/** 产物表格的第 N 页；传 sheet 可切到工作簿里的其它工作表。 */
+export function getPreviewPage(
+  artifactId: string,
+  page = 1,
+  sheet?: string | null,
+): Promise<PreviewTablePageDto> {
+  const query = sheet ? `?sheet=${encodeURIComponent(sheet)}` : "";
+  return apiRequest(
+    `/artifacts/${encodeURIComponent(artifactId)}/preview/pages/${page}${query}`,
+  );
+}
+
+/** 上传原件的预览清单（与产物预览结构一致）。 */
+export function getUploadPreview(
+  taskId: string,
+  uploadId: string,
+): Promise<PreviewManifestDto> {
+  return apiRequest(
+    `/tasks/${encodeURIComponent(taskId)}/uploads/${encodeURIComponent(uploadId)}/preview`,
+  );
+}
+
+export function getUploadPreviewPage(
+  taskId: string,
+  uploadId: string,
+  page = 1,
+  sheet?: string | null,
+): Promise<PreviewTablePageDto> {
+  const query = sheet ? `?sheet=${encodeURIComponent(sheet)}` : "";
+  return apiRequest(
+    `/tasks/${encodeURIComponent(taskId)}/uploads/${encodeURIComponent(uploadId)}/preview/pages/${page}${query}`,
+  );
 }
 
 export function artifactDownloadUrl(artifactId: string): string {

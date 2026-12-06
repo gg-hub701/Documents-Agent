@@ -71,7 +71,9 @@ export function RunCard({ jobs, title }: { jobs: Job[]; title?: string }) {
 
       {!expanded && (
         <p className="run-brief">
-          {jobs.map((job) => job.goal || JOB_TYPE_LABEL[job.job_type]).join(' · ')}
+          {Array.from(
+            new Set(jobs.map((job) => job.goal || JOB_TYPE_LABEL[job.job_type])),
+          ).join(' · ')}
         </p>
       )}
 

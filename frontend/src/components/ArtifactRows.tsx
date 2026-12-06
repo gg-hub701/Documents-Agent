@@ -4,6 +4,7 @@ import { formatBytes } from '../lib/format';
 import { badgeOf, kindOf } from '../lib/ui';
 import { downloadArtifactFile } from '../lib/export';
 import { isDeliverableArtifact } from '../lib/artifacts';
+import { friendlyWarning } from '../lib/warnings';
 import type { Artifact } from '../types';
 
 export function ArtifactRows({ artifacts }: { artifacts: Artifact[] }) {
@@ -12,7 +13,11 @@ export function ArtifactRows({ artifacts }: { artifacts: Artifact[] }) {
   if (!deliverables.length) return null;
 
   const open = (a: Artifact) => actions.setUi({
-    rightOpen: true, selectedArtifactId: a.artifact_id, viewSource: 'result', previewPage: 1,
+    rightOpen: true,
+    selectedArtifactId: a.artifact_id,
+    previewUploadId: null,
+    viewSource: 'result',
+    previewPage: 1,
   });
 
   const download = (a: Artifact) => {
@@ -33,7 +38,7 @@ export function ArtifactRows({ artifacts }: { artifacts: Artifact[] }) {
             <button className="file-main" onClick={() => open(a)} title={`预览 ${a.label}`}>
               <span className={`file-kind ${kindOf(a.format)}`}>{badgeOf(a.format)}</span>
               <span className="file-name">{a.label}</span>
-              {a.warning && <span className="file-flag" title={a.warning}>!</span>}
+              {a.warning && <span className="file-flag" title={friendlyWarning(a.warning)}>!</span>}
               <span className="file-meta">
                 {String(a.format).toUpperCase()} · {formatBytes(a.size_bytes)}
                 {a.kind !== 'result' && a.kind !== 'export' && ' · 中间件'}
