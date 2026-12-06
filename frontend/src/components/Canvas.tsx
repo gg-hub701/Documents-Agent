@@ -18,6 +18,13 @@ import { LineageChain } from './LineageChain';
 import type { PreviewManifestDto, PreviewTablePageDto } from '../api/client';
 import type { Artifact, Job } from '../types';
 
+const MACHINE_CODE = /^[A-Z][A-Z0-9_]*(?:\.[A-Z0-9_]+)*$/;
+
+/** 机器码（如 DOCX_UNSUPPORTED_OBJECT）不直接展示给用户。 */
+function friendlyWarning(value: string): string {
+  return MACHINE_CODE.test(value.trim()) ? "文档里有部分内容暂不支持处理" : value;
+}
+
 function validationsOf(art: Artifact, jobs: Job[]) {
   return jobs.find((j) => j.job_id === art.job_id)?.validations ?? [];
 }
@@ -403,7 +410,7 @@ export function Canvas() {
                   {current.warning && (
                     <div className="inspect-row warn">
                       <Icon name="alert" size={12} />
-                      <span>{current.warning}</span>
+                      <span>{friendlyWarning(current.warning)}</span>
                     </div>
                   )}
                   {checks.length > 0 && <div className="inspect-sub">验证</div>}

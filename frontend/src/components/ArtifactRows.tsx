@@ -6,6 +6,13 @@ import { downloadArtifactFile } from '../lib/export';
 import { isDeliverableArtifact } from '../lib/artifacts';
 import type { Artifact } from '../types';
 
+const MACHINE_CODE = /^[A-Z][A-Z0-9_]*(?:\.[A-Z0-9_]+)*$/;
+
+/** 机器码（如 DOCX_UNSUPPORTED_OBJECT）不直接展示给用户。 */
+function friendlyWarning(value: string): string {
+  return MACHINE_CODE.test(value.trim()) ? "文档里有部分内容暂不支持处理" : value;
+}
+
 export function ArtifactRows({ artifacts }: { artifacts: Artifact[] }) {
   const { state, actions } = useApp();
   const deliverables = artifacts.filter(isDeliverableArtifact);
@@ -33,7 +40,7 @@ export function ArtifactRows({ artifacts }: { artifacts: Artifact[] }) {
             <button className="file-main" onClick={() => open(a)} title={`预览 ${a.label}`}>
               <span className={`file-kind ${kindOf(a.format)}`}>{badgeOf(a.format)}</span>
               <span className="file-name">{a.label}</span>
-              {a.warning && <span className="file-flag" title={a.warning}>!</span>}
+              {a.warning && <span className="file-flag" title={friendlyWarning(a.warning)}>!</span>}
               <span className="file-meta">
                 {String(a.format).toUpperCase()} · {formatBytes(a.size_bytes)}
                 {a.kind !== 'result' && a.kind !== 'export' && ' · 中间件'}

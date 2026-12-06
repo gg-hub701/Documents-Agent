@@ -4,6 +4,8 @@ import { badgeOf, kindOf } from '../lib/ui';
 import type { PreviewManifestDto } from '../api/client';
 import type { Artifact, Job, UploadRecord } from '../types';
 
+import { friendlyWarning } from '../lib/warnings';
+
 interface Props {
   artifact: Artifact;
   job?: Job;
@@ -48,6 +50,11 @@ function scaleOf(manifest: PreviewManifestDto | null): string | null {
   return null;
 }
 
+/** 只展示人能读懂的提示，像 DOCX_UNSUPPORTED_OBJECT 这样的机器码不抛给用户。 */
+function isMachineCode(value: string): boolean {
+  return /^[A-Z][A-Z0-9_]*(?:\.[A-Z0-9_]+)*$/.test(value.trim());
+}
+
 export function ConversionSummary({ artifact, job, uploads, manifest }: Props) {
   const sources = sourceFiles(job, uploads);
   const target = String(artifact.format).toUpperCase();
@@ -55,7 +62,9 @@ export function ConversionSummary({ artifact, job, uploads, manifest }: Props) {
   const warnings = [
     ...(artifact.warning ? [artifact.warning] : []),
     ...((job?.warnings ?? []).filter((item) => item !== artifact.warning)),
-  ].slice(0, 3);
+  ]
+    .filter((item) => !isMachineCode(item))
+    .slice(0, 3);
 
   return (
     <section className="convert" aria-label="转换摘要">
@@ -103,7 +112,7 @@ export function ConversionSummary({ artifact, job, uploads, manifest }: Props) {
           {warnings.map((warning, index) => (
             <li key={index}>
               <Icon name="alert" size={12} style={{ marginTop: 2 }} />
-              <span>{warning}</span>
+              <span>{friendlyWarning(warning)}</span>
             </li>
           ))}
         </ul>
