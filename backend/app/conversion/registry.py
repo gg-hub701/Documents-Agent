@@ -136,6 +136,7 @@ def default_conversion_registry() -> ConversionRegistry:
             if target is not source
         )
         specs += tuple(
-            _spec(source, target, "visual", "image_probe") for target in (f.DOCX, f.PPTX, f.PDF)
+            _spec(source, target, "visual", "image_probe")
+            for target in (f.DOCX, f.PPTX, f.PDF)
         )
     return ConversionRegistry(specs)

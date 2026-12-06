@@ -7,6 +7,7 @@ from hashlib import sha256
 from typing import Literal
 
 import pytest
+from app.agent.intent import ClarificationIntent
 from app.infrastructure.clock import FixedClock
 from app.infrastructure.model_gateway import (
     FakeModelGateway,
@@ -41,6 +42,12 @@ class VisionObservation(BaseModel):
 
     text: str
     confidence: float = Field(ge=0.0, le=1.0)
+
+
+class ClarificationEnvelope(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    clarification: ClarificationIntent
 
 
 @pytest.mark.asyncio
@@ -119,6 +126,36 @@ async def test_fake_gateway_rejects_schema_mismatch() -> None:
         await gateway.understand({"instruction": "读取"}, ReadIntent)
 
     assert exc_info.value.code is ModelErrorCode.MODEL_SCHEMA_INVALID
+
+
+@pytest.mark.asyncio
+async def test_fake_gateway_schema_error_includes_actionable_validation_message() -> None:
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.UNDERSTAND: {
+                "clarification": {
+                    "required": True,
+                    "question": "按哪个规则去重？",
+                    "suggested_answers": [
+                        {
+                            "label": "保留首条",
+                            "value": "保留首条",
+                            "rationale": "只提供了一个选项",
+                            "recommended": True,
+                        },
+                    ],
+                },
+            },
+        },
+    )
+
+    with pytest.raises(ModelGatewayError) as exc_info:
+        await gateway.understand({"instruction": "按订单号去重"}, ClarificationEnvelope)
+
+    assert any(
+        "澄清必须提供 2 至 3 个互斥选项" in detail
+        for detail in exc_info.value.details
+    )
 
 
 @pytest.mark.asyncio

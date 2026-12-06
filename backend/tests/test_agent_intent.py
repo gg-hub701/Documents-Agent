@@ -163,15 +163,25 @@ def test_clarification_options_must_be_mutually_exclusive() -> None:
         )
 
 
-def test_question_without_required_flag_is_rejected() -> None:
-    with pytest.raises(ValidationError):
-        ClarificationIntent.model_validate(
-            {
-                "required": False,
-                "question": "还需要问吗？",
-                "suggested_answers": [],
-            },
-        )
+def test_optional_clarification_payload_is_normalized() -> None:
+    clarification = ClarificationIntent.model_validate(
+        {
+            "required": False,
+            "question": "还需要问吗？",
+            "suggested_answers": [
+                {
+                    "label": "是",
+                    "value": "是",
+                    "rationale": "模型误带的单个选项",
+                    "recommended": True,
+                },
+            ],
+        },
+    )
+
+    assert clarification.required is False
+    assert clarification.question is None
+    assert clarification.suggested_answers == []
 
 
 def test_generation_requires_generate_task_kind() -> None:

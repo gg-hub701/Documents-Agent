@@ -209,3 +209,86 @@ async def test_clarification_intent_is_passed_through_with_options() -> None:
     assert outcome.intent.clarification.required is True
     assert len(outcome.clarification_options) == 2
     assert sum(1 for item in outcome.clarification_options if item.recommended) == 1
+
+
+@pytest.mark.asyncio
+async def test_understand_context_exposes_supported_image_conversions() -> None:
+    file_profile = profile(name="cover.png", file_format="png")
+    fake = FakeModelGateway(
+        responses={
+            ModelOperation.UNDERSTAND: intent_payload(
+                file_ids=(file_profile.file_id,),
+                task_kinds=("convert",),
+                selected_role="conversion_input",
+                conversion_targets=[
+                    {
+                        "source_format": "png",
+                        "target_format": "jpeg",
+                        "label": "cover.jpg",
+                    },
+                ],
+                outputs=[{"label": "cover.jpg", "format": "jpeg"}],
+            ),
+        },
+    )
+    gateway = CapturingGateway(fake)
+
+    await _service(gateway).understand(
+        UnderstandRequest(
+            instruction="转换为其他格式",
+            files=(file_profile,),
+        ),
+    )
+
+    files = gateway.payloads[0]["files"]
+    assert isinstance(files, list)
+    first = files[0]
+    assert isinstance(first, dict)
+    assert first["conversion_targets"] == ["jpeg", "webp"]
+
+
+@pytest.mark.asyncio
+async def test_image_clarification_removes_unsupported_formats_and_repairs_recommendation() -> None:
+    file_profile = profile(name="cover.png", file_format="png")
+    gateway = FakeModelGateway(
+        responses={
+            ModelOperation.UNDERSTAND: intent_payload(
+                file_ids=(file_profile.file_id,),
+                task_kinds=("convert",),
+                selected_role="conversion_input",
+                clarification={
+                    "required": True,
+                    "question": "转换为哪种格式？",
+                    "suggested_answers": [
+                        {
+                            "label": "JPEG",
+                            "value": "jpeg",
+                            "rationale": "通用图片格式",
+                            "recommended": False,
+                        },
+                        {
+                            "label": "WebP",
+                            "value": "webp",
+                            "rationale": "网页格式",
+                            "recommended": False,
+                        },
+                        {
+                            "label": "PDF",
+                            "value": "pdf",
+                            "rationale": "当前不支持",
+                            "recommended": True,
+                        },
+                    ],
+                },
+            ),
+        },
+    )
+
+    outcome = await _service(gateway).understand(
+        UnderstandRequest(instruction="转换为其他格式", files=(file_profile,)),
+    )
+
+    values = [option.value for option in outcome.clarification_options]
+    assert values == ["jpeg", "webp"]
+    assert sum(1 for option in outcome.clarification_options if option.recommended) == 1
+    assert outcome.clarification_options[0].recommended is True
