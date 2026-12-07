@@ -22,6 +22,7 @@ import {
   uploadFile,
 } from '../api/client';
 import { isActiveStatus, toSession, toSessionStub } from '../services/backend/map';
+import { resolveContinuationBase } from '../services/backend/continuation';
 import { readTaskIdFromPath, taskPath } from '../lib/routing';
 import { createTaskEventStream } from '../lib/sse/liveTaskStream';
 
@@ -52,6 +53,7 @@ export interface AppState {
   viewSource: 'original' | 'result';
   selectedArtifactId: string | null;
   previewUploadId: string | null;
+  continuationBase: BaseRef | null;
   search: string;
   draft: string;
 }
@@ -70,6 +72,7 @@ interface Actions {
   toast: (text: string, kind?: Toast['kind']) => void;
   showDialog: (kind: DialogKind, targetId?: string | null) => void;
   setUi: (patch: Partial<AppState>) => void;
+  setContinuationBase: (base: BaseRef | null) => void;
   toggleMode: () => void;
   regenerate: () => Promise<void>;
 }
@@ -119,6 +122,7 @@ const initialState: AppState = {
   viewSource: 'result',
   selectedArtifactId: null,
   previewUploadId: null,
+  continuationBase: null,
   search: '',
   draft: '',
 };
@@ -157,6 +161,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setUi = useCallback((patch: Partial<AppState>) => {
     setState((prev) => ({ ...prev, ...patch }));
   }, []);
+
+  const setContinuationBase = useCallback((base: BaseRef | null) => {
+    setUi({ continuationBase: base });
+  }, [setUi]);
 
   const toast = useCallback((text: string, kind: Toast['kind'] = 'info') => {
     const duplicate = stateRef.current.toasts.some((entry) => entry.text === text);
@@ -321,6 +329,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         rightOpen: false,
         selectedArtifactId: null,
         previewUploadId: null,
+        continuationBase: null,
         previewPage: 1,
       });
       const session = stateRef.current.sessions.find((item) => item.id === id);
@@ -347,6 +356,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           rightOpen: false,
           selectedArtifactId: null,
           previewUploadId: null,
+          continuationBase: null,
         });
       }
     };
@@ -365,6 +375,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       rightOpen: false,
       selectedArtifactId: null,
       previewUploadId: null,
+      continuationBase: null,
       draft: '',
     }));
     return session.id;
@@ -405,10 +416,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const uploadIds = session.uploads
         .filter((item) => item.status === 'validated')
         .map((item) => item.upload_id);
-      const baseRefs: BaseRef[] = session.uploads
-        .filter((item) => item.status === 'validated' && item.file_id)
-        .map((item) => ({ kind: 'uploaded_file', id: item.file_id! }));
       const isLocal = session.id.startsWith('local-');
+      const continuationBase = resolveContinuationBase(
+        session,
+        stateRef.current.continuationBase,
+        stateRef.current.selectedArtifactId,
+      );
+      const baseRefs: BaseRef[] = continuationBase ? [continuationBase] : [];
 
       const userMessage: Message = {
         id: uid('msg'),
@@ -445,6 +459,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const detail = isLocal
           ? await createTask(text, uploadIds)
           : await createTurn(session.id, text, baseRefs);
+        if (!isLocal) {
+          setUi({ continuationBase: null, selectedArtifactId: null });
+        }
 
         const created = toSession(detail);
         if (isLocal) {
@@ -482,7 +499,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }));
       }
     },
-    [toast, upsertSession, watchTask],
+    [setUi, toast, upsertSession, watchTask],
   );
 
   const sendMessage = useCallback(
@@ -686,6 +703,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       toast,
       showDialog,
       setUi,
+      setContinuationBase,
       toggleMode,
       regenerate,
     }),
@@ -699,6 +717,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       selectSession,
       sendMessage,
       setUi,
+      setContinuationBase,
       setUploadRole,
       showDialog,
       stopGeneration,

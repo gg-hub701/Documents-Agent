@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon';
 import { useApp } from '../store/useAppStore';
-import { useDismiss } from '../lib/ui';
 import { ROLE_LABEL } from '../lib/format';
+import { badgeOf, kindOf, useDismiss } from '../lib/ui';
+import {
+  continuationBaseOptions,
+  resolveContinuationBase,
+} from '../services/backend/continuation';
 
 const ROLES = ['source_file', 'conversion_input', 'template', 'data_source', 'reference_image'] as const;
 
@@ -11,13 +15,31 @@ export function Composer() {
   const [focused, setFocused] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [roleFor, setRoleFor] = useState<string | null>(null);
+  const [baseFor, setBaseFor] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
   const chipsRef = useDismiss(roleFor !== null, () => setRoleFor(null));
+  const baseMenuRef = useDismiss(baseFor, () => setBaseFor(false));
 
   // 已有对话轮次后不再展示历史附件，避免把上一轮的输入误当成待发送附件
   const uploads = active && active.messages.length === 0 ? active.uploads : [];
   const draft = state.draft;
+  const continuationOptions = active && active.messages.length > 0
+    ? continuationBaseOptions(active)
+    : [];
+  const continuationBase = active
+    ? resolveContinuationBase(
+        active,
+        state.continuationBase,
+        state.selectedArtifactId,
+      )
+    : null;
+  const selectedContinuation = continuationOptions.find(
+    (option) =>
+      option.ref.kind === continuationBase?.kind &&
+      option.ref.id === continuationBase?.id,
+  );
+  const selectedFormat = selectedContinuation?.format ?? continuationOptions[0]?.format;
   const waiting =
     active?.messages.some((message) => message.clarification?.status === 'pending') ?? false;
 
@@ -43,6 +65,45 @@ export function Composer() {
       onDrop={(e) => { e.preventDefault(); setDragging(false); addFiles(Array.from(e.dataTransfer.files ?? [])); }}
     >
       <div className={`composer ${focused ? 'focused' : ''} ${dragging ? 'dragging' : ''}`}>
+        {continuationOptions.length > 0 && (
+          <div className="composer-attach" ref={baseMenuRef}>
+            <div style={{ position: 'relative' }}>
+              <div className="chip">
+                <span className={`file-kind ${kindOf(selectedFormat)}`}>
+                  {badgeOf(selectedFormat)}
+                </span>
+                <button
+                  className="name"
+                  onClick={() => setBaseFor((value) => !value)}
+                  title="选择后续处理基准"
+                >
+                  基于：{selectedContinuation?.label ?? continuationOptions[0].label}
+                </button>
+              </div>
+              {baseFor && (
+                <div className="menu composer-base-menu">
+                  <div className="menu-label">处理基准</div>
+                  {continuationOptions.map((option) => (
+                    <button
+                      key={`${option.ref.kind}:${option.ref.id}`}
+                      className="menu-item"
+                      onClick={() => {
+                        actions.setContinuationBase(option.ref);
+                        setBaseFor(false);
+                      }}
+                    >
+                    <span className={`file-kind ${kindOf(option.format)}`}>
+                      {badgeOf(option.format)}
+                    </span>
+                      {option.ref.kind === 'artifact' ? '结果' : '原件'}：{option.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {uploads.length > 0 && (
           <div className="composer-attach" ref={chipsRef}>
             {uploads.map((u) => (

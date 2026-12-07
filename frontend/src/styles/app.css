@@ -375,6 +375,11 @@
   font-variant-numeric: tabular-nums;
 }
 .composer:focus-within .composer-hint { opacity: 1; }
+.composer-base-menu {
+  top: auto; bottom: calc(100% + 6px); left: 0; right: auto;
+  min-width: 260px; max-height: min(360px, 70vh); overflow-y: auto;
+}
+.composer-base-menu .menu-item { align-items: center; }
 .send {
   margin-left: auto; display: grid; place-items: center;
   width: 32px; height: 32px; border-radius: 50%;

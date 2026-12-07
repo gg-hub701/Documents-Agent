@@ -232,6 +232,8 @@ Get-CimInstance Win32_Process | Where-Object {
 }
 """
 
+_TASKKILL_PROCESS_NOT_FOUND = 128
+
 
 def _automation_process_snapshot() -> dict[int, int | None]:
     if sys.platform != "win32":
@@ -316,6 +318,10 @@ def _terminate_new_automation_processes(
         except OSError as exc:
             failures.append(f"PID {process_id} termination failed: {exc}")
         else:
+            if result.returncode == _TASKKILL_PROCESS_NOT_FOUND:
+                # The Office process exited after the ownership snapshot and
+                # before taskkill ran. There is nothing left to clean up.
+                continue
             if result.returncode != 0:
                 failures.append(
                     f"PID {process_id} termination exited with code "
