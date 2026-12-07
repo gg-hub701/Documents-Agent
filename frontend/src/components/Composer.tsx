@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon';
 import { useApp } from '../store/useAppStore';
-import { useDismiss } from '../lib/ui';
 import { ROLE_LABEL } from '../lib/format';
+import { badgeOf, kindOf, useDismiss } from '../lib/ui';
 import {
   continuationBaseOptions,
   resolveContinuationBase,
@@ -39,6 +39,7 @@ export function Composer() {
       option.ref.kind === continuationBase?.kind &&
       option.ref.id === continuationBase?.id,
   );
+  const selectedFormat = selectedContinuation?.format ?? continuationOptions[0]?.format;
   const waiting =
     active?.messages.some((message) => message.clarification?.status === 'pending') ?? false;
 
@@ -68,8 +69,8 @@ export function Composer() {
           <div className="composer-attach" ref={baseMenuRef}>
             <div style={{ position: 'relative' }}>
               <div className="chip">
-                <span style={{ color: 'var(--faint)', display: 'flex' }}>
-                  <Icon name="file" size={12} />
+                <span className={`file-kind ${kindOf(selectedFormat)}`}>
+                  {badgeOf(selectedFormat)}
                 </span>
                 <button
                   className="name"
@@ -80,7 +81,7 @@ export function Composer() {
                 </button>
               </div>
               {baseFor && (
-                <div className="menu" style={{ top: 'calc(100% + 6px)', left: 0, minWidth: 260 }}>
+                <div className="menu composer-base-menu">
                   <div className="menu-label">处理基准</div>
                   {continuationOptions.map((option) => (
                     <button
@@ -91,7 +92,9 @@ export function Composer() {
                         setBaseFor(false);
                       }}
                     >
-                      <span className={option.ref.kind === 'artifact' ? 'dot dot-accent' : 'dot'} />
+                    <span className={`file-kind ${kindOf(option.format)}`}>
+                      {badgeOf(option.format)}
+                    </span>
                       {option.ref.kind === 'artifact' ? '结果' : '原件'}：{option.label}
                     </button>
                   ))}

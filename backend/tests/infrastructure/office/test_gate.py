@@ -453,6 +453,34 @@ def test_office_reconciliation_preserves_preexisting_automation_pid(
     assert taskkill_calls == [["taskkill", "/PID", "200", "/T", "/F"]]
 
 
+def test_office_reconciliation_treats_already_exited_pid_as_clean(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    taskkill_calls: list[list[str]] = []
+
+    def snapshot() -> dict[int, int | None]:
+        return {100: 50, 200: 1264}
+
+    def stale_taskkill(
+        command: list[str],
+        **_kwargs: object,
+    ) -> subprocess.CompletedProcess[bytes]:
+        taskkill_calls.append(command)
+        return subprocess.CompletedProcess(
+            command,
+            128,
+            stdout=b"",
+            stderr=b"ERROR: The process \"200\" not found.",
+        )
+
+    monkeypatch.setattr(gate_module, "_automation_process_snapshot", snapshot)
+    monkeypatch.setattr(gate_module.subprocess, "run", stale_taskkill)
+
+    gate_module._terminate_new_automation_processes({100: 50})
+
+    assert taskkill_calls == [["taskkill", "/PID", "200", "/T", "/F"]]
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell process test")
 def test_powershell_runner_kills_real_timed_out_process(
     tmp_path: Path,

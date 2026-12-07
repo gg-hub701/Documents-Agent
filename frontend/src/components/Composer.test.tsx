@@ -36,8 +36,8 @@ const app = vi.hoisted(() => ({
       {
         artifact_id: 'latest',
         job_id: 'job-1',
-        label: '订单汇总.xlsx',
-        format: 'xlsx',
+        label: '订单汇总.pdf',
+        format: 'pdf',
         size_bytes: 1024,
         kind: 'result',
         state: 'published',
@@ -69,9 +69,12 @@ describe('Composer continuation baseline', () => {
   it('shows the default artifact and lets the user switch to the original', async () => {
     render(<Composer />);
 
-    expect(screen.getByRole('button', { name: /基于：订单汇总\.xlsx/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /基于：订单汇总\.pdf/ })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: /基于：订单汇总\.xlsx/ }));
+    fireEvent.click(screen.getByRole('button', { name: /基于：订单汇总\.pdf/ }));
+    const menu = screen.getByRole('button', { name: /原件：orders\.csv/ }).closest('div');
+    expect(menu?.className).toContain('composer-base-menu');
+    expect(screen.getAllByText('PDF').length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole('button', { name: /原件：orders\.csv/ }));
 
     await waitFor(() =>

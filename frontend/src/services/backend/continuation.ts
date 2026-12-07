@@ -5,6 +5,7 @@ import type { Session } from '../../types';
 export interface ContinuationBaseOption {
   ref: BaseRef;
   label: string;
+  format: string;
 }
 
 export function continuationBaseOptions(session: Session): ContinuationBaseOption[] {
@@ -13,12 +14,14 @@ export function continuationBaseOptions(session: Session): ContinuationBaseOptio
     .map((artifact) => ({
       ref: { kind: 'artifact', id: artifact.artifact_id } as BaseRef,
       label: artifact.label,
+      format: artifact.format,
     }));
   const uploads = session.uploads
     .filter((item) => item.status === 'validated' && item.file_id)
     .map((item) => ({
       ref: { kind: 'uploaded_file', id: item.file_id! } as BaseRef,
       label: item.original_name,
+      format: item.format,
     }));
   return [...artifacts.reverse(), ...uploads];
 }

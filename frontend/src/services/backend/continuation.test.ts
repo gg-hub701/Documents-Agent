@@ -95,5 +95,7 @@ describe('continuation baseline', () => {
     ]);
     expect(options[0].label).toBe('latest.xlsx');
     expect(options[1].label).toBe('orders.csv');
+    expect(options[0].format).toBe('xlsx');
+    expect(options[1].format).toBe('csv');
   });
 });
