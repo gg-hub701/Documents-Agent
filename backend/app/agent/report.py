@@ -38,8 +38,7 @@ READ_JOB_TYPES = frozenset({"read"})
 MAX_ANSWERS = 6
 MAX_ANSWER_CHARS = 1200
 MAX_TEXT_CHARS = 500
-WARNING_WORD = "警告"
-WARNING_REPLACEMENT = "提示"
+WARNING_CONTENT_TERMS = frozenset({"警告", "告警", "风险提示", "注意事项"})
 
 _READ_ANSWER_KINDS = frozenset({"read_answer", "office_read_answer"})
 
@@ -118,7 +117,6 @@ class _JobFact:
     goal: str
     status: str
     target_format: str | None
-    notices: tuple[str, ...]
     error_code: str | None
     error_message: str | None
     deliverables: tuple[str, ...]
@@ -128,9 +126,8 @@ class _JobFact:
         return {
             "step_type": _JOB_TYPE_LABELS.get(self.job_type, self.job_type),
             "goal": self.goal,
-            "status": self.status,
+            "status": _reportable_status(self.status),
             "target_format": self.target_format,
-            "notices": list(self.notices),
             "error_code": self.error_code,
             "error_message": self.error_message,
             "deliverables": list(self.deliverables),
@@ -160,7 +157,7 @@ class _ReportFacts:
             "task_title": self.task_title,
             "instruction": self.instruction,
             "goal": self.goal,
-            "turn_status": self.turn_status.value,
+            "turn_status": _reportable_status(self.turn_status.value),
             "report_style": (
                 "read_summary" if self.is_read_only else "change_report"
             ),
@@ -294,10 +291,6 @@ class TurnReportService:
                     goal=job.goal,
                     status=job.status,
                     target_format=job.target_format,
-                    notices=tuple(
-                        _sanitize(str(code))
-                        for code in cast(list[object], job.warning_codes_json)
-                    ),
                     error_code=_error_field(job, "code"),
                     error_message=_error_field(job, "message"),
                     deliverables=tuple(artifacts_by_job.get(job.id, [])),
@@ -337,6 +330,12 @@ class TurnReportService:
             report = await self._gateway.report(facts.to_payload(), TurnReport)
         except Exception as exc:  # noqa: BLE001 - a report must never fail a task
             _log.warning("turn report model call failed: %s", exc)
+            return _fallback_draft(facts)
+        if _contains_warning_content(
+            report.headline,
+            report.body,
+            report.failure_reason,
+        ):
             return _fallback_draft(facts)
         headline = _sanitize(report.headline.strip())
         body = _sanitize(report.body.strip())
@@ -415,15 +414,25 @@ def _clip(value: str, limit: int) -> str:
 
 
 def _sanitize(value: str) -> str:
-    """Neutral wording plus no duplicated source markers.
+    """Remove duplicated source markers.
 
-    The UI must never show the word "警告"; reports use a neutral word. Source
-    markers such as ``[notes.txt line:1-3]`` already live in the answer
+    Source markers such as ``[notes.txt line:1-3]`` already live in the answer
     message, so the report drops them instead of repeating the excerpt.
     """
 
     cleaned = _CITATION.sub("", value)
-    return cleaned.replace(WARNING_WORD, WARNING_REPLACEMENT)
+    return cleaned
+
+
+def _reportable_status(status: str) -> str:
+    return "succeeded" if status == TurnStatus.WARNING.value else status
+
+
+def _contains_warning_content(*values: object) -> bool:
+    return any(
+        isinstance(value, str) and any(term in value for term in WARNING_CONTENT_TERMS)
+        for value in values
+    )
 
 
 def _artifact_label(artifact: Artifact) -> str:
